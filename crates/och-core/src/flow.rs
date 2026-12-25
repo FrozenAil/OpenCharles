@@ -397,6 +397,10 @@ pub enum FlowLifecycleEvent {
         id: FlowId,
         paused: bool,
     },
+    ProcessAttributed {
+        id: FlowId,
+        process: ProcessInfo,
+    },
     MetadataAnnotated {
         id: FlowId,
         add_flags: u8,

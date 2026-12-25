@@ -11,6 +11,7 @@ members = [
     "crates/och-capture",
     "crates/och-proto",
     "crates/och-script",
+    "crates/och-plugin",
     "crates/och-mcp",
     "crates/och-proxy",
     "crates/och-host",
@@ -35,9 +36,11 @@ och-ai = { path = "crates/och-ai" }
 och-capture = { path = "crates/och-capture" }
 och-proto = { path = "crates/och-proto" }
 och-script = { path = "crates/och-script" }
+och-plugin = { path = "crates/och-plugin" }
 och-mcp = { path = "crates/och-mcp" }
 och-proxy = { path = "crates/och-proxy" }
 och-host = { path = "crates/och-host" }
+och-cli = { path = "crates/och-cli" }
 
 bytes = "1"
 base64 = "0.23"
@@ -119,3 +122,21 @@ rquickjs = { version = "0.15", default-features = false, features = [
     "properties",
     "rust-alloc",
 ] }
+toml = "1"
+wasmtime = { version = "51", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "component-model",
+    "std",
+    "parallel-compilation",
+] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+wat = "1.264"
+wit-component = "0.263"
+wit-parser = "0.263"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+# Keep default panic = "unwind" so Tokio worker threads can isolate per-connection panics.

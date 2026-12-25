@@ -9,7 +9,6 @@ use och_host::{
     DesktopProxyCaptureManager, HostConfig, OpenCharlesHost, ProxyCaptureMode, RemoteDaemonClient,
     probe_existing_daemon, process_rss_bytes_current,
 };
-use och_mcp::default_user_discovery_path;
 use och_rules::RuleSetConfig;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -50,8 +49,7 @@ impl DesktopHostState {
     /// Probes `<data_dir>/run/daemon.json` first; attaches if a live `opencharlesd` responds,
     /// otherwise boots an embedded `OpenCharlesHost`.
     pub async fn attach_or_start(data_dir: PathBuf, listen_addr: SocketAddr) -> Result<Self, OchError> {
-        let discovery_path = default_user_discovery_path()
-            .unwrap_or_else(|| data_dir.join("mcp-discovery.json"));
+        let discovery_path = data_dir.join("mcp-discovery.json");
 
         if let Some(client) = probe_existing_daemon(&data_dir).await {
             let pid = client.pid();
@@ -422,23 +420,117 @@ fn build_host_status_dto(
     }
 }
 
-fn resolve_data_dir() -> PathBuf {
-    if let Ok(val) = std::env::var("OPENCHARLES_DATA_DIR")
-        && !val.trim().is_empty()
-    {
+fn parse_cli_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == flag
+            && let Some(val) = args.get(i + 1)
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_string());
+        }
+        if let Some(rest) = arg.strip_prefix(&prefix)
+            && !rest.trim().is_empty()
+        {
+            return Some(rest.trim().to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn resolve_data_dir_from(args: &[String], env_override: Option<&str>, home: Option<&str>) -> PathBuf {
+    if let Some(val) = parse_cli_flag_value(args, "--data-dir") {
         return PathBuf::from(val);
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".opencharles");
+    if let Some(val) = env_override
+        && !val.trim().is_empty()
+    {
+        return PathBuf::from(val.trim());
+    }
+    if let Some(home_dir) = home
+        && !home_dir.trim().is_empty()
+    {
+        return PathBuf::from(home_dir).join(".opencharles");
     }
     PathBuf::from(".opencharles")
 }
 
-fn resolve_listen_addr() -> SocketAddr {
-    if let Ok(val) = std::env::var("OPENCHARLES_LISTEN_ADDR")
+fn resolve_listen_addr_from(args: &[String], env_override: Option<&str>) -> SocketAddr {
+    if let Some(val) = parse_cli_flag_value(args, "--listen")
         && let Ok(addr) = val.parse::<SocketAddr>()
     {
         return addr;
     }
+    if let Some(val) = env_override
+        && let Ok(addr) = val.trim().parse::<SocketAddr>()
+    {
+        return addr;
+    }
     SocketAddr::from(([127, 0, 0, 1], 8888))
+}
+
+fn resolve_data_dir() -> PathBuf {
+    let args: Vec<String> = std::env::args().collect();
+    let env_override = std::env::var("OPENCHARLES_DATA_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_data_dir_from(&args, env_override.as_deref(), home.as_deref())
+}
+
+fn resolve_listen_addr() -> SocketAddr {
+    let args: Vec<String> = std::env::args().collect();
+    let env_override = std::env::var("OPENCHARLES_LISTEN_ADDR").ok();
+    resolve_listen_addr_from(&args, env_override.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_cli_flags_before_env_for_data_dir_and_listen_addr() {
+        let args = vec![
+            "opencharles-desktop".to_string(),
+            "--data-dir".to_string(),
+            "/tmp/och-local".to_string(),
+            "--listen=127.0.0.1:8899".to_string(),
+        ];
+        assert_eq!(
+            resolve_data_dir_from(&args, Some("/tmp/env-dir"), Some("/Users/test")),
+            PathBuf::from("/tmp/och-local")
+        );
+        assert_eq!(
+            resolve_listen_addr_from(&args, Some("127.0.0.1:9999")),
+            "127.0.0.1:8899".parse::<SocketAddr>().unwrap()
+        );
+
+        let empty: Vec<String> = vec!["opencharles-desktop".to_string()];
+        assert_eq!(
+            resolve_data_dir_from(&empty, Some("/tmp/env-dir"), Some("/Users/test")),
+            PathBuf::from("/tmp/env-dir")
+        );
+        assert_eq!(
+            resolve_data_dir_from(&empty, None, Some("/Users/test")),
+            PathBuf::from("/Users/test/.opencharles")
+        );
+        assert_eq!(
+            resolve_listen_addr_from(&empty, None),
+            "127.0.0.1:8888".parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_or_start_isolates_mcp_discovery_path_to_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopHostState::attach_or_start(
+            dir.path().to_path_buf(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.discovery_path(), &dir.path().join("mcp-discovery.json"));
+        state.shutdown().await;
+    }
 }

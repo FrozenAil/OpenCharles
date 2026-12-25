@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -71,6 +71,8 @@ pub struct ProxyExtensions {
     pub frame_store: Option<Arc<StreamFrameStore>>,
 }
 
+const HTTP_CLIENT_SHARDS: usize = 8;
+
 /// Shared dependencies injected into every connection task.
 #[derive(Clone)]
 pub struct ProxyContext {
@@ -80,6 +82,7 @@ pub struct ProxyContext {
     pub interceptor: Arc<dyn TrafficInterceptor>,
     pub storage: Arc<dyn StorageSink>,
     pub http_client: Client<HttpConnector, ProxyBody>,
+    pub http_clients: Arc<[Client<HttpConnector, ProxyBody>; HTTP_CLIENT_SHARDS]>,
     pub id_gen: Arc<FlowIdGenerator>,
     pub ai_store: Option<Arc<AiTraceStore>>,
     pub replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
@@ -166,13 +169,16 @@ impl ProxyServer {
         let listener = TcpListener::bind(config.listen_addr).await?;
         let local_addr = listener.local_addr()?;
 
-        let mut connector = HttpConnector::new();
-        connector.set_nodelay(true);
-        connector.enforce_http(false);
-        let http_client = Client::builder(TokioExecutor::new())
-            .http1_preserve_header_case(true)
-            .pool_idle_timeout(config.idle_timeout)
-            .build(connector);
+        let http_clients = Arc::new(std::array::from_fn(|_| {
+            let mut connector = HttpConnector::new();
+            connector.set_nodelay(true);
+            connector.enforce_http(false);
+            Client::builder(TokioExecutor::new())
+                .http1_preserve_header_case(true)
+                .pool_idle_timeout(config.idle_timeout)
+                .build(connector)
+        }));
+        let http_client = http_clients[0].clone();
 
         let ctx = ProxyContext {
             downstream_tls: DownstreamTlsAcceptor::new(Arc::clone(&ca)),
@@ -181,6 +187,7 @@ impl ProxyServer {
             interceptor,
             storage,
             http_client,
+            http_clients,
             id_gen: Arc::new(FlowIdGenerator::new()),
             ai_store,
             replay_map,
@@ -189,6 +196,7 @@ impl ProxyServer {
             frame_store: ext.frame_store,
         };
 
+        let next_shard = AtomicUsize::new(0);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
             loop {
@@ -203,9 +211,11 @@ impl ProxyServer {
                         match accepted {
                             Ok((stream, client_addr)) => {
                                 let _ = stream.set_nodelay(true);
+                                let conn_shard =
+                                    next_shard.fetch_add(1, Ordering::Relaxed) & (HTTP_CLIENT_SHARDS - 1);
                                 let conn_ctx = ctx.clone();
                                 tokio::spawn(async move {
-                                    serve_client_tcp(stream, client_addr, conn_ctx).await;
+                                    serve_client_tcp(stream, client_addr, conn_shard, conn_ctx).await;
                                 });
                             }
                             Err(err) => {
@@ -225,17 +235,120 @@ impl ProxyServer {
     }
 }
 
-async fn serve_client_tcp(stream: TcpStream, client_addr: SocketAddr, ctx: ProxyContext) {
+enum ConnProcessState {
+    Pending(Vec<FlowId>),
+    Resolved(Option<ProcessInfo>),
+}
+
+/// Non-blocking per-connection PID resolution handle that backfills `ProcessAttributed`
+/// events for any plain-HTTP flows emitted before the background kernel scan finishes.
+#[derive(Clone)]
+struct ConnProcessHandle {
+    state: Arc<parking_lot::Mutex<ConnProcessState>>,
+    done_rx: watch::Receiver<bool>,
+}
+
+impl ConnProcessHandle {
+    fn resolved(info: Option<ProcessInfo>) -> Self {
+        let (_tx, done_rx) = watch::channel(true);
+        Self {
+            state: Arc::new(parking_lot::Mutex::new(ConnProcessState::Resolved(info))),
+            done_rx,
+        }
+    }
+
+    fn spawn_background(
+        resolver: Arc<ProcessResolver>,
+        client_addr: SocketAddr,
+        local_addr: SocketAddr,
+        storage: Arc<dyn StorageSink>,
+    ) -> Self {
+        if let Some(cached) = resolver.try_get_cached(client_addr, local_addr) {
+            return Self::resolved(cached);
+        }
+        let state = Arc::new(parking_lot::Mutex::new(ConnProcessState::Pending(Vec::new())));
+        let (done_tx, done_rx) = watch::channel(false);
+        let state_bg = Arc::clone(&state);
+        tokio::spawn(async move {
+            let info = resolver.resolve(client_addr, local_addr).await;
+            let pending_ids = {
+                let mut guard = state_bg.lock();
+                let prev = std::mem::replace(&mut *guard, ConnProcessState::Resolved(info.clone()));
+                match prev {
+                    ConnProcessState::Pending(ids) => ids,
+                    ConnProcessState::Resolved(_) => Vec::new(),
+                }
+            };
+            if let Some(ref process) = info {
+                for id in pending_ids {
+                    let _ = storage.record_flow_event_fast(FlowLifecycleEvent::ProcessAttributed {
+                        id,
+                        process: process.clone(),
+                    });
+                }
+            }
+            let _ = done_tx.send(true);
+        });
+        Self { state, done_rx }
+    }
+
+    fn peek(&self) -> Option<Option<ProcessInfo>> {
+        match &*self.state.lock() {
+            ConnProcessState::Resolved(info) => Some(info.clone()),
+            ConnProcessState::Pending(_) => None,
+        }
+    }
+
+    fn register_after_started(&self, flow_id: FlowId, storage: &Arc<dyn StorageSink>) {
+        let resolved_proc = {
+            let mut guard = self.state.lock();
+            match &mut *guard {
+                ConnProcessState::Pending(ids) => {
+                    ids.push(flow_id);
+                    None
+                }
+                ConnProcessState::Resolved(info) => info.clone(),
+            }
+        };
+        if let Some(process) = resolved_proc {
+            let _ = storage.record_flow_event_fast(FlowLifecycleEvent::ProcessAttributed {
+                id: flow_id,
+                process,
+            });
+        }
+    }
+
+    async fn wait_resolved(&self) -> Option<ProcessInfo> {
+        if let Some(res) = self.peek() {
+            return res;
+        }
+        let mut rx = self.done_rx.clone();
+        let _ = rx.wait_for(|done| *done).await;
+        self.peek().flatten()
+    }
+}
+
+async fn serve_client_tcp(
+    stream: TcpStream,
+    client_addr: SocketAddr,
+    conn_shard: usize,
+    ctx: ProxyContext,
+) {
     let server_local_addr = stream.local_addr().ok();
     let conn_process = match (ctx.process_resolver.as_ref(), server_local_addr) {
-        (Some(resolver), Some(local)) => resolver.resolve(client_addr, local).await,
-        _ => None,
+        (Some(resolver), Some(local)) => ConnProcessHandle::spawn_background(
+            Arc::clone(resolver),
+            client_addr,
+            local,
+            Arc::clone(&ctx.storage),
+        ),
+        _ => ConnProcessHandle::resolved(None),
     };
     let io = TokioIo::new(stream);
     let svc = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
         let conn_process = conn_process.clone();
-        async move { handle_outer_request(req, client_addr, conn_process, ctx).await }
+        async move { handle_outer_request(req, client_addr, conn_process, conn_shard, ctx).await }
     });
 
     if let Err(err) = hyper::server::conn::http1::Builder::new()
@@ -255,7 +368,8 @@ async fn serve_client_tcp(stream: TcpStream, client_addr: SocketAddr, ctx: Proxy
 async fn handle_outer_request(
     req: Request<Incoming>,
     client_addr: SocketAddr,
-    conn_process: Option<ProcessInfo>,
+    conn_process: ConnProcessHandle,
+    conn_shard: usize,
     ctx: ProxyContext,
 ) -> Result<ProxyResponse, hyper::Error> {
     if req.method() == Method::CONNECT {
@@ -272,10 +386,11 @@ async fn handle_outer_request(
         tokio::spawn(async move {
             match upgrade_fut.await {
                 Ok(upgraded) => {
+                    let resolved_proc = conn_process.wait_resolved().await;
                     if let Err(err) = handle_connect_tunnel(
                         upgraded,
                         client_addr,
-                        conn_process,
+                        resolved_proc,
                         target_host,
                         target_port,
                         ctx,
@@ -297,13 +412,14 @@ async fn handle_outer_request(
             .expect("valid 200 CONNECT response"));
     }
 
-    Ok(forward_plain_http(req, client_addr, conn_process, ctx).await)
+    Ok(forward_plain_http(req, client_addr, conn_process, conn_shard, ctx).await)
 }
 
 async fn forward_plain_http(
     mut req: Request<Incoming>,
     client_addr: SocketAddr,
-    conn_process: Option<ProcessInfo>,
+    conn_process: ConnProcessHandle,
+    conn_shard: usize,
     ctx: ProxyContext,
 ) -> ProxyResponse {
     let start = Instant::now();
@@ -330,6 +446,7 @@ async fn forward_plain_http(
 
     let req_headers = extract_headers(&parts.headers);
     let http_version = format_version(parts.version);
+    let initial_proc = conn_process.peek();
     let meta = FlowMeta {
         id: flow_id,
         scheme: "http".to_string(),
@@ -340,7 +457,7 @@ async fn forward_plain_http(
         url: target_uri.to_string(),
         http_version,
         client_addr: Some(client_addr.to_string()),
-        process: conn_process,
+        process: initial_proc.clone().flatten(),
         tls: None,
         started_at_ms,
     };
@@ -352,6 +469,9 @@ async fn forward_plain_http(
             request_headers: req_headers.clone(),
             is_tunnel: false,
         });
+    if initial_proc.is_none() {
+        conn_process.register_after_started(flow_id, &ctx.storage);
+    }
 
     let req_bytes_acc = Arc::new(AtomicU64::new(0));
     let (req_body_sample, forward_body) = prepare_request_body(
@@ -428,6 +548,7 @@ async fn forward_plain_http(
                 port,
                 path_and_query,
                 preserve_host,
+                conn_shard,
                 &ctx,
             )
             .await;
@@ -489,7 +610,7 @@ async fn forward_plain_http(
         .await;
     }
 
-    let upstream_res = match ctx.http_client.request(proxy_req).await {
+    let upstream_res = match ctx.http_clients[conn_shard].request(proxy_req).await {
         Ok(res) => res,
         Err(err) => {
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1089,6 +1210,7 @@ async fn forward_mitm_request(
                 port,
                 path_and_query,
                 preserve_host,
+                flow_id.as_u64() as usize & (HTTP_CLIENT_SHARDS - 1),
                 &ctx,
             )
             .await;
@@ -1217,6 +1339,7 @@ async fn forward_map_remote(
     port: u16,
     path_and_query: String,
     preserve_host: bool,
+    conn_shard: usize,
     ctx: &ProxyContext,
 ) -> ProxyResponse {
     let is_https = scheme.eq_ignore_ascii_case("https");
@@ -1270,7 +1393,7 @@ async fn forward_map_remote(
             Err(e) => return simple_response(StatusCode::BAD_GATEWAY, &format!("invalid Map Remote URI: {e}")),
         };
         *proxy_req.uri_mut() = target_uri;
-        ctx.http_client
+        ctx.http_clients[conn_shard]
             .request(proxy_req)
             .await
             .map_err(|e| e.to_string())

@@ -74,6 +74,10 @@ pub use och_proxy::{
     PendingBreakpointInfo,
 };
 pub use och_script::{OCH_SCRIPT_DTS, ScriptLogEntry};
+pub use och_plugin::{
+    PluginCapabilities, PluginDecodeOutput, PluginFlowMeta, PluginInspectReport, PluginManifest,
+    PluginService, wasm_runtime_compiled,
+};
 
 pub const VIEWPORT_TICK_INTERVAL: Duration = Duration::from_millis(33); // ~30 Hz
 
@@ -342,6 +346,7 @@ pub struct OpenCharlesHost {
     proto: Arc<ProtoService>,
     frame_store: Arc<StreamFrameStore>,
     scripts: Arc<ScriptPool>,
+    plugins: Arc<PluginService>,
     process_resolver: Arc<ProcessResolver>,
     interceptor: Arc<RuleBasedTrafficInterceptor>,
     replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
@@ -398,6 +403,7 @@ impl OpenCharlesHost {
         let breakpoints = Arc::new(BreakpointQueue::new());
         breakpoints.set_storage(storage.clone());
         let scripts = Arc::new(ScriptPool::new());
+        let plugins = Arc::new(PluginService::open(&config.data_dir)?);
         let proto = Arc::new(ProtoService::new(Some(&config.data_dir)));
         proto.set_reflection_transport(Arc::new(H2ReflectionTransport {
             upstream: Arc::clone(&upstream),
@@ -556,6 +562,7 @@ impl OpenCharlesHost {
             proto,
             frame_store,
             scripts,
+            plugins,
             process_resolver,
             interceptor,
             replay_map,
@@ -596,6 +603,10 @@ impl OpenCharlesHost {
 
     pub fn scripts(&self) -> &Arc<ScriptPool> {
         &self.scripts
+    }
+
+    pub fn plugins(&self) -> &Arc<PluginService> {
+        &self.plugins
     }
 
     pub fn process_resolver(&self) -> &Arc<ProcessResolver> {

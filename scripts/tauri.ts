@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { prepareSidecars } from "./prepare-sidecars.ts";
@@ -11,6 +12,7 @@ const env: NodeJS.ProcessEnv = {
 };
 
 const args = process.argv.slice(2);
+const STANDALONE_OCH_MIN_BYTES = 1024 * 1024;
 
 function run(command: string, commandArgs: string[]): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -38,11 +40,38 @@ async function main(): Promise<void> {
     process.exit(code);
   }
 
+  const releaseDir = path.join(process.cwd(), "target", "release");
+  const standaloneOchPath = path.join(releaseDir, "och");
+  const backupOchPath = path.join(releaseDir, ".och-standalone.bak");
+  const guardUnixStandaloneOch = args[0] === "build" && process.platform !== "win32";
+  let backedUpStandalone = false;
+
   if (args[0] === "build") {
     await prepareSidecars();
+    if (guardUnixStandaloneOch && fs.existsSync(standaloneOchPath)) {
+      const size = fs.statSync(standaloneOchPath).size;
+      if (size > STANDALONE_OCH_MIN_BYTES) {
+        fs.copyFileSync(standaloneOchPath, backupOchPath);
+        backedUpStandalone = true;
+      }
+    }
   }
 
-  const code = await run("corepack", ["pnpm", "exec", "tauri", ...args]);
+  let code = 1;
+  try {
+    code = await run("corepack", ["pnpm", "exec", "tauri", ...args]);
+  } finally {
+    if (guardUnixStandaloneOch) {
+      if (backedUpStandalone && fs.existsSync(backupOchPath)) {
+        fs.renameSync(backupOchPath, standaloneOchPath);
+      } else if (fs.existsSync(standaloneOchPath)) {
+        const size = fs.statSync(standaloneOchPath).size;
+        if (size <= STANDALONE_OCH_MIN_BYTES) {
+          fs.unlinkSync(standaloneOchPath);
+        }
+      }
+    }
+  }
   process.exit(code);
 }
 

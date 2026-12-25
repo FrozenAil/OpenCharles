@@ -32,8 +32,8 @@ impl HotRingBuffer {
         Self {
             capacity: cap,
             state: RwLock::new(RingState {
-                order: VecDeque::with_capacity(cap.min(4096)),
-                entries: HashMap::with_capacity(cap.min(4096)),
+                order: VecDeque::with_capacity(cap.min(8192)),
+                entries: HashMap::with_capacity(cap.min(8192)),
             }),
             revision: AtomicU64::new(0),
             total_recorded: AtomicU64::new(0),
@@ -85,28 +85,35 @@ impl HotRingBuffer {
 
     /// Applies a [`FlowLifecycleEvent`] in-place (or inserts and evicts oldest when full).
     pub fn apply_event(&self, event: &FlowLifecycleEvent) {
+        if let FlowLifecycleEvent::Started {
+            meta, is_tunnel, ..
+        } = event
+        {
+            let state = if *is_tunnel {
+                FlowState::Tunneled
+            } else {
+                FlowState::Pending
+            };
+            // Clone summary strings before acquiring the exclusive write lock.
+            let summary = FlowSummary::from_meta(meta, state);
+            let mut guard = self.state.write();
+            if !guard.entries.contains_key(&meta.id) {
+                while guard.order.len() >= self.capacity {
+                    if let Some(evicted) = guard.order.pop_front() {
+                        guard.entries.remove(&evicted);
+                    }
+                }
+                guard.order.push_back(meta.id);
+                self.total_recorded.fetch_add(1, Ordering::Relaxed);
+            }
+            guard.entries.insert(meta.id, summary);
+            self.revision.fetch_add(1, Ordering::Release);
+            return;
+        }
+
         let mut guard = self.state.write();
         match event {
-            FlowLifecycleEvent::Started {
-                meta, is_tunnel, ..
-            } => {
-                let state = if *is_tunnel {
-                    FlowState::Tunneled
-                } else {
-                    FlowState::Pending
-                };
-                let summary = FlowSummary::from_meta(meta, state);
-                if !guard.entries.contains_key(&meta.id) {
-                    while guard.order.len() >= self.capacity {
-                        if let Some(evicted) = guard.order.pop_front() {
-                            guard.entries.remove(&evicted);
-                        }
-                    }
-                    guard.order.push_back(meta.id);
-                    self.total_recorded.fetch_add(1, Ordering::Relaxed);
-                }
-                guard.entries.insert(meta.id, summary);
-            }
+            FlowLifecycleEvent::Started { .. } => unreachable!(),
             FlowLifecycleEvent::RequestBodyRecorded { id, body, .. } => {
                 if let Some(entry) = guard.entries.get_mut(id) {
                     entry.req_bytes = body.raw_size;
@@ -188,6 +195,11 @@ impl HotRingBuffer {
             FlowLifecycleEvent::BreakpointStateChanged { id, paused } => {
                 if let Some(entry) = guard.entries.get_mut(id) {
                     entry.paused = *paused;
+                }
+            }
+            FlowLifecycleEvent::ProcessAttributed { id, process } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.process_name = Some(process.display_label());
                 }
             }
             FlowLifecycleEvent::MetadataAnnotated {

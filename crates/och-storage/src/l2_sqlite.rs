@@ -565,6 +565,15 @@ fn apply_event_tx(
                 .map_err(sqlite_err)?;
             Ok(None)
         }
+        FlowLifecycleEvent::ProcessAttributed { id, process } => {
+            if let Ok(proc_json) = serde_json::to_string(process) {
+                tx.prepare_cached("UPDATE flows SET process = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![proc_json, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+            }
+            Ok(None)
+        }
         FlowLifecycleEvent::MetadataAnnotated {
             id,
             method,

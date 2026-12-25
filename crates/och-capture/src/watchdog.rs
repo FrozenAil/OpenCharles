@@ -123,6 +123,21 @@ impl ChildStdinExt for Child {
 ///
 /// Pure synchronous `std` execution avoids Tokio startup overhead so rollback happens in < 10 ms.
 pub fn run_watchdog_cli(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            println!(
+                "och-watchdog {}\nPipe-bound system proxy crash rollback watchdog\n\nUsage:\n  och-watchdog --snapshot <path> (--dry-run-marker <path> | --live-macos)\n  och-watchdog --help\n  och-watchdog --version",
+                env!("CARGO_PKG_VERSION")
+            );
+            return 0;
+        }
+        Some("--version" | "-V") => {
+            println!("och-watchdog {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        _ => {}
+    }
+
     // Internal helper used exclusively by `tests/watchdog_sigkill.rs` to test real SIGKILL.
     if args.first().map(String::as_str) == Some("--test-victim-parent") {
         if args.len() != 4 {

@@ -74,8 +74,22 @@ export async function prepareSidecars(targetOverride?: string | null): Promise<v
   const ext = isWin ? ".exe" : "";
 
   if (!skipBuild) {
-    process.stdout.write(`Building release sidecars (och, och-watchdog) for ${target}...\n`);
-    await runInherit("cargo", ["build", "--release", "--bin", "och", "--bin", "och-watchdog"]);
+    if (isWin) {
+      process.stdout.write(`Building release sidecars (och, och-watchdog) for ${target}...\n`);
+      await runInherit("cargo", ["build", "--release", "--bin", "och", "--bin", "och-watchdog"]);
+    } else {
+      process.stdout.write(
+        `Building release sidecars (och-sidecar, och-watchdog) for ${target}...\n`,
+      );
+      await runInherit("cargo", [
+        "build",
+        "--release",
+        "--bin",
+        "och-sidecar",
+        "--bin",
+        "och-watchdog",
+      ]);
+    }
   }
 
   const repoRoot = process.cwd();
@@ -83,9 +97,19 @@ export async function prepareSidecars(targetOverride?: string | null): Promise<v
   const destDir = path.join(repoRoot, "src-tauri", "binaries");
   fs.mkdirSync(destDir, { recursive: true });
 
-  for (const binName of ["och", "och-watchdog"] as const) {
-    const src = path.join(srcDir, `${binName}${ext}`);
-    const dest = path.join(destDir, `${binName}-${target}${ext}`);
+  const mappings: ReadonlyArray<{ srcBin: string; destBin: string }> = isWin
+    ? [
+        { srcBin: "och", destBin: "och" },
+        { srcBin: "och-watchdog", destBin: "och-watchdog" },
+      ]
+    : [
+        { srcBin: "och-sidecar", destBin: "och" },
+        { srcBin: "och-watchdog", destBin: "och-watchdog" },
+      ];
+
+  for (const { srcBin, destBin } of mappings) {
+    const src = path.join(srcDir, `${srcBin}${ext}`);
+    const dest = path.join(destDir, `${destBin}-${target}${ext}`);
     if (!fs.existsSync(src)) {
       throw new Error(`Expected release binary not found: ${src}`);
     }

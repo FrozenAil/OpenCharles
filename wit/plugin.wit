@@ -1,0 +1,44 @@
+package opencharles:plugin@0.1.0;
+
+interface types {
+    record header-pair {
+        name: string,
+        value: string,
+    }
+
+    record flow-meta {
+        flow-id: u64,
+        direction: string,
+        host: string,
+        path: string,
+        content-type: option<string>,
+    }
+
+    record decoded-output {
+        protocol-label: string,
+        summary: string,
+        pretty-json: string,
+    }
+}
+
+/// 1. Side-channel private binary protocol decoder hook (non-blocking inspection path)
+interface decoder {
+    use types.{flow-meta, decoded-output};
+    decode-payload: func(meta: flow-meta, payload: list<u8>) -> result<option<decoded-output>, string>;
+}
+
+/// 2. Enterprise sensitive value redaction hook (runs strictly after built-in och-redact; monotonic only)
+interface redactor {
+    redact-value: func(header-name: string, raw-value: string) -> option<string>;
+}
+
+/// 3. Custom session/audit export hook
+interface exporter {
+    export-flows: func(format: string, flows-json: string) -> result<list<u8>, string>;
+}
+
+world och-plugin {
+    export decoder;
+    export redactor;
+    export exporter;
+}

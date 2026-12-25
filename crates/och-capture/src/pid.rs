@@ -12,6 +12,7 @@ const PID_CACHE_CAPACITY: usize = 1_024;
 const PID_CACHE_TTL: Duration = Duration::from_secs(10);
 const TUPLE_CACHE_CAPACITY: usize = 4_096;
 const TUPLE_CACHE_TTL: Duration = Duration::from_secs(30);
+const MAX_CONCURRENT_HOT_SCANS: usize = 4;
 const MAX_CONCURRENT_COLD_SCANS: usize = 2;
 
 struct ResolverCaches {
@@ -92,6 +93,7 @@ impl ResolverCaches {
 /// 4. Cold `proc_listpids` scan gated by `Semaphore::new(2)` inside `spawn_blocking`.
 pub struct ProcessResolver {
     caches: Arc<Mutex<ResolverCaches>>,
+    hot_scan_gate: Arc<Semaphore>,
     cold_scan_gate: Arc<Semaphore>,
 }
 
@@ -105,8 +107,23 @@ impl ProcessResolver {
     pub fn new() -> Self {
         Self {
             caches: Arc::new(Mutex::new(ResolverCaches::new())),
+            hot_scan_gate: Arc::new(Semaphore::new(MAX_CONCURRENT_HOT_SCANS)),
             cold_scan_gate: Arc::new(Semaphore::new(MAX_CONCURRENT_COLD_SCANS)),
         }
+    }
+
+    /// Synchronous cache-only lookup returning `Some(info)` on hit/non-local peer, `None` on miss.
+    pub fn try_get_cached(
+        &self,
+        client_addr: SocketAddr,
+        server_local_addr: SocketAddr,
+    ) -> Option<Option<ProcessInfo>> {
+        if !is_local_peer(client_addr.ip(), server_local_addr.ip()) {
+            return Some(None);
+        }
+        self.caches
+            .lock()
+            .get_cached_tuple(&(client_addr, server_local_addr))
     }
 
     /// Resolves the originating local process for an accepted proxy TCP socket pair.
@@ -129,9 +146,11 @@ impl ProcessResolver {
             hot_snapshot = caches.hot_pids.iter().copied().collect();
         }
 
-        // Fast path: check 16-slot Hot-PID MRU off Tokio worker threads to avoid syscall stalls.
+        // Fast path: check 16-slot Hot-PID MRU off Tokio worker threads with bounded concurrency.
         if !hot_snapshot.is_empty() {
+            let hot_permit = Arc::clone(&self.hot_scan_gate).acquire_owned().await.ok()?;
             let found_hot = tokio::task::spawn_blocking(move || {
+                let _permit = hot_permit;
                 find_pid_in_list(&hot_snapshot, client_addr, server_local_addr)
             })
             .await

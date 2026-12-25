@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0.0",
+  "metadata": {
+    "generated_at": "2026-12-25T12:50:54.570Z",
+    "git_commit": "7cb99d7",
+    "os": "macOS 26.7.3 (25G342)",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M4 Pro",
+    "cpu_cores": 12,
+    "memory_gib": 48,
+    "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "node_version": "v26.13.1",
+    "bundle_sizes_bytes": {
+      "opencharles_app": 34899532,
+      "opencharles_desktop": 33727216,
+      "och_standalone": 20122096,
+      "opencharlesd": 19126448,
+      "och_sidecar": 357760,
+      "och_watchdog": 512656,
+      "app_och_sidecar": 357760,
+      "app_opencharles_desktop": 33727216,
+      "app_och_watchdog": 512656
+    }
+  },
+  "workload": {
+    "http_requests": 5000,
+    "http_concurrency": 50,
+    "mitm_requests": 2000,
+    "mitm_concurrency": 32,
+    "sse_concurrency": 50,
+    "sse_chunks_per_stream": 40,
+    "sse_chunk_interval_ms": 5,
+    "cold_start_runs": 3
+  },
+  "tools": {
+    "opencharles": {
+      "status": "measured",
+      "binary_path": "target/release/opencharlesd",
+      "version": "och 0.1.0",
+      "cold_start_ms": 51.39,
+      "idle_rss_mb": 11.86,
+      "http_direct_rps": 151304,
+      "http_rps": 78828,
+      "http_proxy_p99_ms": 1.179,
+      "http_added_p99_ms": 0.634,
+      "mitm_direct_rps": 137572,
+      "mitm_rps": 68814,
+      "mitm_proxy_p99_ms": 0.78,
+      "mitm_added_p99_ms": 0.422,
+      "peak_rss_mb": 29.47,
+      "sse_50c": {
+        "concurrency": 50,
+        "chunks_per_stream": 40,
+        "chunk_interval_ms": 5,
+        "duration_ms": 313.16,
+        "cpu_pct": 28.74,
+        "peak_rss_mb": 20.8,
+        "reassembled_traces": 50,
+        "total_sse_events": 2142
+      }
+    },
+    "mitmdump": {
+      "status": "not_installed",
+      "probe_paths": [
+        "PATH:mitmdump",
+        "/opt/homebrew/bin/mitmdump",
+        "/usr/local/bin/mitmdump"
+      ],
+      "install_hint": "brew install mitmproxy"
+    },
+    "charles": {
+      "status": "not_installed",
+      "probe_paths": [
+        "PATH:charles",
+        "/Applications/Charles.app/Contents/MacOS/Charles"
+      ],
+      "install_hint": "brew install --cask charles"
+    },
+    "proxyman": {
+      "status": "not_installed",
+      "probe_paths": [
+        "PATH:proxyman",
+        "/Applications/Proxyman.app/Contents/MacOS/Proxyman",
+        "/Applications/Proxyman.app/Contents/MacOS/proxyman-cli"
+      ],
+      "install_hint": "brew install --cask proxyman"
+    }
+  }
+}
