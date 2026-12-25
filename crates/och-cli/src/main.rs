@@ -1,4 +1,7 @@
+mod cmd_ai;
 mod cmd_bench;
+mod cmd_mcp;
+mod cmd_rules;
 mod cmd_run;
 mod cmd_start;
 mod rss;
@@ -9,7 +12,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "och",
     version,
-    about = "OpenCharles headless CLI proxy runner & benchmark suite"
+    about = "OpenCharles headless CLI proxy runner, rules, AI inspector, MCP server & benchmark suite"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -22,6 +25,17 @@ enum Commands {
     Start(cmd_start::StartArgs),
     /// Run a child command with isolated proxy and CA env vars injected
     Run(cmd_run::RunArgs),
+    /// Start OpenCharles MCP server (stdio or loopback Streamable HTTP)
+    Mcp(cmd_mcp::McpArgs),
+    /// Manage declarative rules (import Charles XML, etc.)
+    Rules(cmd_rules::RulesArgs),
+    /// Print AI/LLM cost, token, TTFT, and TPS summary for a session data dir
+    AiSummary(cmd_ai::AiSummaryArgs),
+    /// Internal pipe-bound system proxy crash rollback watchdog
+    Watchdog {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Benchmark loopback direct vs OpenCharles proxy throughput and latency
     Bench(cmd_bench::BenchArgs),
 }
@@ -40,6 +54,10 @@ async fn main() {
     let code = match cli.command {
         Commands::Start(args) => cmd_start::run_start(args).await,
         Commands::Run(args) => cmd_run::run_command(args).await,
+        Commands::Mcp(args) => cmd_mcp::run_mcp(args).await,
+        Commands::Rules(args) => cmd_rules::run_rules(args),
+        Commands::AiSummary(args) => cmd_ai::run_ai_summary(args),
+        Commands::Watchdog { args } => och_capture::run_watchdog_cli(&args),
         Commands::Bench(args) => cmd_bench::run_bench(args).await,
     };
     std::process::exit(code);

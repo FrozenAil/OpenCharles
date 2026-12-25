@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -94,7 +95,7 @@ impl SqliteIndex {
     pub fn get_flow_detail(&self, id: FlowId) -> Result<Option<FlowDetail>, OchError> {
         let conn = open_read_connection(&self.db_path)?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, state, scheme, method, host, port, path, url, http_version,
                         status, content_type, req_bytes, res_bytes, started_at_ms, duration_ms,
                         mitm, error, request_headers, response_headers, request_body, response_body,
@@ -111,7 +112,7 @@ impl SqliteIndex {
     pub fn list_recent_details(&self, limit: usize) -> Result<Vec<FlowDetail>, OchError> {
         let conn = open_read_connection(&self.db_path)?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, state, scheme, method, host, port, path, url, http_version,
                         status, content_type, req_bytes, res_bytes, started_at_ms, duration_ms,
                         mitm, error, request_headers, response_headers, request_body, response_body,
@@ -131,26 +132,37 @@ impl SqliteIndex {
     }
 
     /// Executes an FTS5 search over URL, host, path, headers, and body previews.
+    /// Automatically falls back to double-quoted phrase matching on FTS5 syntax errors.
     pub fn search_fts(&self, query: &str, limit: usize) -> Result<Vec<FlowId>, OchError> {
         let trimmed = query.trim();
         if trimmed.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let conn = open_read_connection(&self.db_path)?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1 ORDER BY rowid DESC LIMIT ?2",
-            )
-            .map_err(sqlite_err)?;
-        let rows = stmt
-            .query_map(params![trimmed, limit as i64], |r| r.get::<_, i64>(0))
-            .map_err(sqlite_err)?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(FlowId(row.map_err(sqlite_err)? as u64));
+        match run_fts_query(&conn, trimmed, limit) {
+            Ok(ids) => Ok(ids),
+            Err(first_err) => {
+                let escaped = format!("\"{}\"", trimmed.replace('"', "\"\""));
+                run_fts_query(&conn, &escaped, limit).map_err(|_| first_err)
+            }
         }
-        Ok(ids)
     }
+}
+
+fn run_fts_query(conn: &Connection, match_expr: &str, limit: usize) -> Result<Vec<FlowId>, OchError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1 ORDER BY rowid DESC LIMIT ?2",
+        )
+        .map_err(sqlite_err)?;
+    let rows = stmt
+        .query_map(params![match_expr, limit as i64], |r| r.get::<_, i64>(0))
+        .map_err(sqlite_err)?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(FlowId(row.map_err(sqlite_err)? as u64));
+    }
+    Ok(ids)
 }
 
 fn open_write_connection(path: &Path) -> Result<Connection, OchError> {
@@ -274,9 +286,23 @@ fn commit_batch(conn: &mut Connection, batch: &mut Vec<FlowLifecycleEvent>) -> R
         .transaction()
         .map_err(|e| format!("failed to begin sqlite batch tx: {e}"))?;
 
+    let mut dirty_fts: HashSet<FlowId> = HashSet::with_capacity(batch.len().min(64));
     for ev in batch.drain(..) {
-        if let Err(err) = apply_event_tx(&tx, &ev) {
-            tracing::warn!(error = %err, "sqlite event write failed");
+        match apply_event_tx(&tx, &ev) {
+            Ok(Some(id)) => {
+                dirty_fts.insert(id);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "sqlite event write failed");
+            }
+        }
+    }
+
+    // Deduplicate FTS5 index refreshes to at most once per FlowId per micro-batch.
+    for id in dirty_fts {
+        if let Err(err) = refresh_fts_row(&tx, id) {
+            tracing::warn!(error = %err, flow_id = %id, "sqlite FTS refresh failed");
         }
     }
 
@@ -284,7 +310,10 @@ fn commit_batch(conn: &mut Connection, batch: &mut Vec<FlowLifecycleEvent>) -> R
         .map_err(|e| format!("failed to commit sqlite batch tx: {e}"))
 }
 
-fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) -> Result<(), OchError> {
+fn apply_event_tx(
+    tx: &rusqlite::Transaction<'_>,
+    event: &FlowLifecycleEvent,
+) -> Result<Option<FlowId>, OchError> {
     match event {
         FlowLifecycleEvent::Started {
             meta,
@@ -297,9 +326,8 @@ fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) ->
                 FlowState::Pending
             };
             let state_str = state_to_str(state);
-            let req_headers_json = serde_json::to_string(request_headers)
-                .unwrap_or_else(|_| "[]".to_string());
-            let req_headers_flat = flatten_headers(request_headers);
+            let req_headers_json =
+                serde_json::to_string(request_headers).unwrap_or_else(|_| "[]".to_string());
             let mitm = meta.tls.as_ref().is_some_and(|t| t.mitm_applied) as i64;
             let timing = TimingMetrics {
                 started_at_ms: meta.started_at_ms,
@@ -315,65 +343,55 @@ fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) ->
                 .as_ref()
                 .and_then(|p| serde_json::to_string(p).ok());
 
-            tx.execute(
-                "INSERT INTO flows (
-                    id, state, scheme, method, host, port, path, url, http_version,
-                    started_at_ms, mitm, request_headers, timing, tls, process
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                 ON CONFLICT(id) DO UPDATE SET
-                    state = excluded.state,
-                    mitm = excluded.mitm,
-                    request_headers = excluded.request_headers,
-                    tls = excluded.tls,
-                    process = excluded.process",
-                params![
-                    meta.id.as_u64() as i64,
-                    state_str,
-                    meta.scheme,
-                    meta.method,
-                    meta.host,
-                    meta.port as i64,
-                    meta.path,
-                    meta.url,
-                    meta.http_version,
-                    meta.started_at_ms as i64,
-                    mitm,
-                    req_headers_json,
-                    timing_json,
-                    tls_json,
-                    proc_json,
-                ],
-            )
-            .map_err(sqlite_err)?;
-
-            tx.execute("DELETE FROM flows_fts WHERE rowid = ?1", params![meta.id.as_u64() as i64])
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO flows (
+                        id, state, scheme, method, host, port, path, url, http_version,
+                        started_at_ms, mitm, request_headers, timing, tls, process
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     ON CONFLICT(id) DO UPDATE SET
+                        state = excluded.state,
+                        mitm = excluded.mitm,
+                        request_headers = excluded.request_headers,
+                        tls = excluded.tls,
+                        process = excluded.process",
+                )
                 .map_err(sqlite_err)?;
-            tx.execute(
-                "INSERT INTO flows_fts (rowid, url, host, path, request_headers, response_headers, request_preview, response_preview)
-                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '')",
-                params![
-                    meta.id.as_u64() as i64,
-                    meta.url,
-                    meta.host,
-                    meta.path,
-                    req_headers_flat,
-                ],
-            )
+            stmt.execute(params![
+                meta.id.as_u64() as i64,
+                state_str,
+                meta.scheme,
+                meta.method,
+                meta.host,
+                meta.port as i64,
+                meta.path,
+                meta.url,
+                meta.http_version,
+                meta.started_at_ms as i64,
+                mitm,
+                req_headers_json,
+                timing_json,
+                tls_json,
+                proc_json,
+            ])
             .map_err(sqlite_err)?;
+            Ok(Some(meta.id))
         }
         FlowLifecycleEvent::RequestBodyRecorded { id, body, preview } => {
             let body_json = serde_json::to_string(body).ok();
-            tx.execute(
-                "UPDATE flows SET req_bytes = ?1, request_body = ?2, request_preview = ?3 WHERE id = ?4",
-                params![
-                    body.raw_size as i64,
-                    body_json,
-                    preview,
-                    id.as_u64() as i64,
-                ],
-            )
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET req_bytes = ?1, request_body = ?2, request_preview = ?3 WHERE id = ?4",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![
+                body.raw_size as i64,
+                body_json,
+                preview,
+                id.as_u64() as i64,
+            ])
             .map_err(sqlite_err)?;
-            refresh_fts_row(tx, *id)?;
+            Ok(Some(*id))
         }
         FlowLifecycleEvent::ResponseHead {
             id,
@@ -389,20 +407,22 @@ fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) ->
             timing.ttfb_ms = Some(*ttfb_ms);
             let timing_json = serde_json::to_string(&timing).unwrap_or_else(|_| "{}".to_string());
 
-            tx.execute(
-                "UPDATE flows SET state = 'streaming', status = ?1, http_version = ?2,
-                 response_headers = ?3, content_type = ?4, timing = ?5 WHERE id = ?6",
-                params![
-                    *status as i64,
-                    http_version,
-                    headers_json,
-                    content_type,
-                    timing_json,
-                    id.as_u64() as i64,
-                ],
-            )
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET state = 'streaming', status = ?1, http_version = ?2,
+                     response_headers = ?3, content_type = ?4, timing = ?5 WHERE id = ?6",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![
+                *status as i64,
+                http_version,
+                headers_json,
+                content_type,
+                timing_json,
+                id.as_u64() as i64,
+            ])
             .map_err(sqlite_err)?;
-            refresh_fts_row(tx, *id)?;
+            Ok(Some(*id))
         }
         FlowLifecycleEvent::Completed {
             id,
@@ -418,29 +438,31 @@ fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) ->
                 .and_then(|b| serde_json::to_string(b).ok());
             let timing_json = serde_json::to_string(timing).unwrap_or_else(|_| "{}".to_string());
 
-            tx.execute(
-                "UPDATE flows SET state = 'completed',
-                    status = COALESCE(?1, status),
-                    req_bytes = ?2,
-                    res_bytes = ?3,
-                    duration_ms = ?4,
-                    response_body = ?5,
-                    response_preview = ?6,
-                    timing = ?7
-                 WHERE id = ?8",
-                params![
-                    status.map(|s| s as i64),
-                    *req_bytes as i64,
-                    *res_bytes as i64,
-                    timing.total_ms,
-                    body_json,
-                    response_preview,
-                    timing_json,
-                    id.as_u64() as i64,
-                ],
-            )
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET state = 'completed',
+                        status = COALESCE(?1, status),
+                        req_bytes = ?2,
+                        res_bytes = ?3,
+                        duration_ms = ?4,
+                        response_body = ?5,
+                        response_preview = ?6,
+                        timing = ?7
+                     WHERE id = ?8",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![
+                status.map(|s| s as i64),
+                *req_bytes as i64,
+                *res_bytes as i64,
+                timing.total_ms,
+                body_json,
+                response_preview,
+                timing_json,
+                id.as_u64() as i64,
+            ])
             .map_err(sqlite_err)?;
-            refresh_fts_row(tx, *id)?;
+            Ok(Some(*id))
         }
         FlowLifecycleEvent::TunnelClosed {
             id,
@@ -448,39 +470,43 @@ fn apply_event_tx(tx: &rusqlite::Transaction<'_>, event: &FlowLifecycleEvent) ->
             rx_bytes,
             duration_ms,
         } => {
-            tx.execute(
-                "UPDATE flows SET state = 'tunneled', req_bytes = ?1, res_bytes = ?2, duration_ms = ?3 WHERE id = ?4",
-                params![
-                    *tx_bytes as i64,
-                    *rx_bytes as i64,
-                    *duration_ms,
-                    id.as_u64() as i64,
-                ],
-            )
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET state = 'tunneled', req_bytes = ?1, res_bytes = ?2, duration_ms = ?3 WHERE id = ?4",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![
+                *tx_bytes as i64,
+                *rx_bytes as i64,
+                *duration_ms,
+                id.as_u64() as i64,
+            ])
             .map_err(sqlite_err)?;
+            Ok(None)
         }
         FlowLifecycleEvent::Failed {
             id,
             error,
             duration_ms,
         } => {
-            tx.execute(
-                "UPDATE flows SET state = 'failed', error = ?1, duration_ms = ?2 WHERE id = ?3",
-                params![error, *duration_ms, id.as_u64() as i64],
-            )
-            .map_err(sqlite_err)?;
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET state = 'failed', error = ?1, duration_ms = ?2 WHERE id = ?3",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![error, *duration_ms, id.as_u64() as i64])
+                .map_err(sqlite_err)?;
+            Ok(None)
         }
     }
-    Ok(())
 }
 
 fn load_timing(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<TimingMetrics, OchError> {
-    let raw: Option<String> = tx
-        .query_row(
-            "SELECT timing FROM flows WHERE id = ?1",
-            params![id.as_u64() as i64],
-            |r| r.get(0),
-        )
+    let mut stmt = tx
+        .prepare_cached("SELECT timing FROM flows WHERE id = ?1")
+        .map_err(sqlite_err)?;
+    let raw: Option<String> = stmt
+        .query_row(params![id.as_u64() as i64], |r| r.get(0))
         .optional()
         .map_err(sqlite_err)?;
     Ok(raw
@@ -489,23 +515,24 @@ fn load_timing(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<TimingMetri
 }
 
 fn refresh_fts_row(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<(), OchError> {
-    let row: Option<(String, String, String, String, String, String, String)> = tx
-        .query_row(
+    let mut sel = tx
+        .prepare_cached(
             "SELECT url, host, path, request_headers, response_headers, request_preview, response_preview
              FROM flows WHERE id = ?1",
-            params![id.as_u64() as i64],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            },
         )
+        .map_err(sqlite_err)?;
+    let row: Option<(String, String, String, String, String, String, String)> = sel
+        .query_row(params![id.as_u64() as i64], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
         .optional()
         .map_err(sqlite_err)?;
 
@@ -515,22 +542,28 @@ fn refresh_fts_row(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<(), Och
     let req_h: Vec<HeaderPair> = serde_json::from_str(&req_h_json).unwrap_or_default();
     let res_h: Vec<HeaderPair> = serde_json::from_str(&res_h_json).unwrap_or_default();
 
-    tx.execute("DELETE FROM flows_fts WHERE rowid = ?1", params![id.as_u64() as i64])
+    let mut del = tx
+        .prepare_cached("DELETE FROM flows_fts WHERE rowid = ?1")
         .map_err(sqlite_err)?;
-    tx.execute(
-        "INSERT INTO flows_fts (rowid, url, host, path, request_headers, response_headers, request_preview, response_preview)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id.as_u64() as i64,
-            url,
-            host,
-            path,
-            flatten_headers(&req_h),
-            flatten_headers(&res_h),
-            req_prev,
-            res_prev,
-        ],
-    )
+    del.execute(params![id.as_u64() as i64])
+        .map_err(sqlite_err)?;
+
+    let mut ins = tx
+        .prepare_cached(
+            "INSERT INTO flows_fts (rowid, url, host, path, request_headers, response_headers, request_preview, response_preview)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .map_err(sqlite_err)?;
+    ins.execute(params![
+        id.as_u64() as i64,
+        url,
+        host,
+        path,
+        flatten_headers(&req_h),
+        flatten_headers(&res_h),
+        req_prev,
+        res_prev,
+    ])
     .map_err(sqlite_err)?;
     Ok(())
 }

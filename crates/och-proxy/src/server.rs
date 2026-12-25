@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::header::{CONNECTION, CONTENT_TYPE, HOST};
+use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
@@ -13,6 +14,7 @@ use hyper::upgrade::Upgraded;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use och_ai::AiTraceStore;
 use och_cert::CertificateAuthority;
 use och_core::{
     BodyPart, FlowId, FlowIdGenerator, FlowLifecycleEvent, FlowMeta, HeaderPair,
@@ -23,11 +25,17 @@ use och_tls::{ClientHelloSniffer, DownstreamTlsAcceptor, PrefixedStream, Upstrea
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, watch};
 
+use crate::ai_tap::AiResponseTap;
 use crate::body::RecordingBody;
-use crate::interceptor::{ConnectContext, FlowContext, ProxyBody, ProxyRequest, ProxyResponse, RuleVerdict, TrafficInterceptor};
+use crate::interceptor::{
+    ConnectContext, FlowContext, ProxyBody, ProxyRequest, ProxyResponse, RuleVerdict,
+    TrafficInterceptor,
+};
 
+pub const REPLAY_NONCE_HEADER: &str = "x-och-replay-nonce";
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_AI_REQUEST_CAPTURE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runtime configuration for [`ProxyServer`].
 #[derive(Debug, Clone)]
@@ -57,6 +65,8 @@ pub struct ProxyContext {
     pub storage: Arc<dyn StorageSink>,
     pub http_client: Client<HttpConnector, ProxyBody>,
     pub id_gen: Arc<FlowIdGenerator>,
+    pub ai_store: Option<Arc<AiTraceStore>>,
+    pub replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
 }
 
 /// Running handle for an async loopback/LAN proxy server.
@@ -88,6 +98,28 @@ impl ProxyServer {
         interceptor: Arc<dyn TrafficInterceptor>,
         storage: Arc<dyn StorageSink>,
     ) -> Result<ProxyHandle, OchError> {
+        Self::bind_with_extensions(
+            config,
+            ca,
+            upstream_tls,
+            interceptor,
+            storage,
+            None,
+            Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_with_extensions(
+        config: ProxyConfig,
+        ca: Arc<CertificateAuthority>,
+        upstream_tls: Arc<dyn UpstreamTlsProvider>,
+        interceptor: Arc<dyn TrafficInterceptor>,
+        storage: Arc<dyn StorageSink>,
+        ai_store: Option<Arc<AiTraceStore>>,
+        replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
+    ) -> Result<ProxyHandle, OchError> {
         let listener = TcpListener::bind(config.listen_addr).await?;
         let local_addr = listener.local_addr()?;
 
@@ -107,6 +139,8 @@ impl ProxyServer {
             storage,
             http_client,
             id_gen: Arc::new(FlowIdGenerator::new()),
+            ai_store,
+            replay_map,
         };
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -222,6 +256,8 @@ async fn forward_plain_http(
     let flow_id = ctx.id_gen.next_id();
 
     let (mut parts, body) = req.into_parts();
+    record_replay_nonce(&mut parts.headers, flow_id, &ctx.replay_map);
+
     let (host, port, path, target_uri) = match resolve_plain_target(&parts.uri, &parts.headers) {
         Ok(t) => t,
         Err(msg) => return simple_response(StatusCode::BAD_REQUEST, &msg),
@@ -236,9 +272,9 @@ async fn forward_plain_http(
         id: flow_id,
         scheme: "http".to_string(),
         method: parts.method.to_string(),
-        host: host.clone(),
+        host,
         port,
-        path: path.clone(),
+        path,
         url: target_uri.to_string(),
         http_version,
         client_addr: Some(client_addr.to_string()),
@@ -249,35 +285,25 @@ async fn forward_plain_http(
 
     let _ = ctx
         .storage
-        .record_flow_event(FlowLifecycleEvent::Started {
+        .record_flow_event_fast(FlowLifecycleEvent::Started {
             meta: Box::new(meta.clone()),
-            request_headers: req_headers,
+            request_headers: req_headers.clone(),
             is_tunnel: false,
-        })
-        .await;
+        });
 
     let req_bytes_acc = Arc::new(AtomicU64::new(0));
-    let req_writer = ctx.storage.create_blob_writer(flow_id, BodyPart::Request).await.ok();
-    let storage_for_req = Arc::clone(&ctx.storage);
-    let req_bytes_for_cb = Arc::clone(&req_bytes_acc);
-    let req_body = RecordingBody::new(
-        body.boxed(),
-        req_writer,
-        Box::new(move |res| {
-            if let Ok(finished) = res {
-                req_bytes_for_cb.store(finished.handle.raw_size, Ordering::Release);
-                let storage = Arc::clone(&storage_for_req);
-                spawn_record(storage, FlowLifecycleEvent::RequestBodyRecorded {
-                    id: flow_id,
-                    body: finished.handle,
-                    preview: finished.preview,
-                });
-            }
-        }),
+    let (req_body_sample, forward_body) = prepare_request_body(
+        body,
+        flow_id,
+        &meta,
+        &req_headers,
+        start,
+        &req_bytes_acc,
+        &ctx,
     )
-    .boxed();
+    .await;
 
-    let mut proxy_req: ProxyRequest = Request::from_parts(parts, req_body);
+    let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
@@ -286,6 +312,50 @@ async fn forward_plain_http(
             let st = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
             return simple_response(st, &reason);
         }
+        Ok(RuleVerdict::SyntheticResponse {
+            status,
+            content_type,
+            headers,
+            body,
+        }) => {
+            return emit_synthetic_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                status,
+                content_type,
+                headers,
+                body,
+                &ctx,
+            );
+        }
+        Ok(RuleVerdict::MapRemote {
+            scheme,
+            host,
+            port,
+            path_and_query,
+            preserve_host,
+            ..
+        }) => {
+            return forward_map_remote(
+                proxy_req,
+                flow_ctx,
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc,
+                req_headers,
+                req_body_sample,
+                scheme,
+                host,
+                port,
+                path_and_query,
+                preserve_host,
+                &ctx,
+            )
+            .await;
+        }
         Ok(RuleVerdict::Abort) => {
             return simple_response(StatusCode::BAD_GATEWAY, "request aborted by rule");
         }
@@ -293,12 +363,11 @@ async fn forward_plain_http(
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: flow_id,
                     error: err.to_string(),
                     duration_ms,
-                })
-                .await;
+                });
             return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
         }
     }
@@ -309,17 +378,27 @@ async fn forward_plain_http(
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: flow_id,
                     error: err.to_string(),
                     duration_ms,
-                })
-                .await;
+                });
             return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
         }
     };
 
-    finalize_proxied_response(upstream_res, flow_ctx, flow_id, started_at_ms, start, req_bytes_acc, &ctx).await
+    finalize_proxied_response(
+        upstream_res,
+        flow_ctx,
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes_acc,
+        req_headers,
+        req_body_sample,
+        &ctx,
+    )
+    .await
 }
 
 async fn handle_connect_tunnel(
@@ -350,22 +429,27 @@ async fn handle_connect_tunnel(
         InterceptDecision::Block { .. } => {
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: tunnel_flow_id,
                     error: "CONNECT blocked by interceptor".to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-                })
-                .await;
+                });
             Ok(())
         }
-        InterceptDecision::Tunnel => {
+        InterceptDecision::Tunnel | InterceptDecision::TunnelPinned => {
+            let mut eff_tls = tls_meta;
+            if matches!(decision, InterceptDecision::TunnelPinned) {
+                let mut t = eff_tls.unwrap_or_default();
+                t.pinned_bypass = true;
+                eff_tls = Some(t);
+            }
             run_passthrough_tunnel(
                 tunnel_flow_id,
                 prefixed,
                 client_addr,
                 target_host,
                 target_port,
-                tls_meta,
+                eff_tls,
                 started_at_ms,
                 start,
                 ctx,
@@ -374,12 +458,15 @@ async fn handle_connect_tunnel(
         }
         InterceptDecision::MitmInspect => {
             run_mitm_tunnel(
+                tunnel_flow_id,
                 prefixed,
                 client_addr,
                 target_host,
                 target_port,
                 tls_meta,
                 client_hello.map(|c| c.alpn).unwrap_or_default(),
+                started_at_ms,
+                start,
                 ctx,
             )
             .await
@@ -420,24 +507,22 @@ async fn run_passthrough_tunnel(
 
     let _ = ctx
         .storage
-        .record_flow_event(FlowLifecycleEvent::Started {
+        .record_flow_event_fast(FlowLifecycleEvent::Started {
             meta: Box::new(meta),
             request_headers: Vec::new(),
             is_tunnel: true,
-        })
-        .await;
+        });
 
     let mut upstream_tcp = match connect_tcp(&target_host, target_port).await {
         Ok(s) => s,
         Err(err) => {
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: flow_id,
                     error: err.to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-                })
-                .await;
+                });
             return Err(err);
         }
     };
@@ -447,13 +532,12 @@ async fn run_passthrough_tunnel(
         .map_err(OchError::Io)?;
     let _ = ctx
         .storage
-        .record_flow_event(FlowLifecycleEvent::TunnelClosed {
+        .record_flow_event_fast(FlowLifecycleEvent::TunnelClosed {
             id: flow_id,
             tx_bytes,
             rx_bytes,
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-        })
-        .await;
+        });
     Ok(())
 }
 
@@ -499,13 +583,17 @@ async fn connect_upstream_sender(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_mitm_tunnel(
+    tunnel_flow_id: FlowId,
     client_stream: PrefixedStream<TokioIo<Upgraded>>,
     client_addr: SocketAddr,
     target_host: String,
     target_port: u16,
     tls_meta: Option<TlsMetadata>,
     client_alpn: Vec<String>,
+    started_at_ms: u64,
+    start: Instant,
     ctx: ProxyContext,
 ) -> Result<(), OchError> {
     let cert_host = tls_meta
@@ -542,10 +630,58 @@ async fn run_mitm_tunnel(
         None => vec![b"http/1.1".to_vec()],
     };
 
-    let downstream_tls = ctx
+    let downstream_tls = match ctx
         .downstream_tls
         .accept(client_stream, &cert_host, downstream_alpn)
-        .await?;
+        .await
+    {
+        Ok(tls) => {
+            ctx.interceptor.on_tls_handshake_success(&cert_host);
+            tls
+        }
+        Err(err) => {
+            let err_msg = err.to_string();
+            let now_pinned = ctx
+                .interceptor
+                .on_tls_handshake_failure(&cert_host, &err_msg);
+            let mut fail_tls = tls_meta.unwrap_or_default();
+            fail_tls.sni = Some(cert_host.clone());
+            fail_tls.pinned_bypass = now_pinned;
+            let meta = FlowMeta {
+                id: tunnel_flow_id,
+                scheme: "https".to_string(),
+                method: "CONNECT".to_string(),
+                host: cert_host.clone(),
+                port: target_port,
+                path: "/".to_string(),
+                url: format!("https://{cert_host}:{target_port}"),
+                http_version: "TLS-MITM".to_string(),
+                client_addr: Some(client_addr.to_string()),
+                process: None,
+                tls: Some(fail_tls),
+                started_at_ms,
+            };
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Started {
+                    meta: Box::new(meta),
+                    request_headers: Vec::new(),
+                    is_tunnel: true,
+                });
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: tunnel_flow_id,
+                    error: if now_pinned {
+                        format!("{err_msg} (auto-pinned bypass active)")
+                    } else {
+                        err_msg
+                    },
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return Err(err);
+        }
+    };
 
     let mut mitm_tls_meta = tls_meta.unwrap_or_default();
     mitm_tls_meta.mitm_applied = true;
@@ -625,6 +761,8 @@ async fn forward_mitm_request(
     let flow_id = ctx.id_gen.next_id();
 
     let (mut parts, body) = req.into_parts();
+    record_replay_nonce(&mut parts.headers, flow_id, &ctx.replay_map);
+
     let path_and_query = parts
         .uri
         .path_and_query()
@@ -671,35 +809,25 @@ async fn forward_mitm_request(
 
     let _ = ctx
         .storage
-        .record_flow_event(FlowLifecycleEvent::Started {
+        .record_flow_event_fast(FlowLifecycleEvent::Started {
             meta: Box::new(meta.clone()),
-            request_headers: req_headers,
+            request_headers: req_headers.clone(),
             is_tunnel: false,
-        })
-        .await;
+        });
 
     let req_bytes_acc = Arc::new(AtomicU64::new(0));
-    let req_writer = ctx.storage.create_blob_writer(flow_id, BodyPart::Request).await.ok();
-    let storage_for_req = Arc::clone(&ctx.storage);
-    let req_bytes_for_cb = Arc::clone(&req_bytes_acc);
-    let req_body = RecordingBody::new(
-        body.boxed(),
-        req_writer,
-        Box::new(move |res| {
-            if let Ok(finished) = res {
-                req_bytes_for_cb.store(finished.handle.raw_size, Ordering::Release);
-                let storage = Arc::clone(&storage_for_req);
-                spawn_record(storage, FlowLifecycleEvent::RequestBodyRecorded {
-                    id: flow_id,
-                    body: finished.handle,
-                    preview: finished.preview,
-                });
-            }
-        }),
+    let (req_body_sample, forward_body) = prepare_request_body(
+        body,
+        flow_id,
+        &meta,
+        &req_headers,
+        start,
+        &req_bytes_acc,
+        &ctx,
     )
-    .boxed();
+    .await;
 
-    let mut proxy_req: ProxyRequest = Request::from_parts(parts, req_body);
+    let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
@@ -708,23 +836,67 @@ async fn forward_mitm_request(
             let st = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
             return simple_response(st, &reason);
         }
+        Ok(RuleVerdict::SyntheticResponse {
+            status,
+            content_type,
+            headers,
+            body,
+        }) => {
+            return emit_synthetic_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                status,
+                content_type,
+                headers,
+                body,
+                &ctx,
+            );
+        }
+        Ok(RuleVerdict::MapRemote {
+            scheme,
+            host,
+            port,
+            path_and_query,
+            preserve_host,
+            ..
+        }) => {
+            return forward_map_remote(
+                proxy_req,
+                flow_ctx,
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc,
+                req_headers,
+                req_body_sample,
+                scheme,
+                host,
+                port,
+                path_and_query,
+                preserve_host,
+                &ctx,
+            )
+            .await;
+        }
         Ok(RuleVerdict::Abort) => {
             return simple_response(StatusCode::BAD_GATEWAY, "request aborted by rule");
         }
         Err(err) => {
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: flow_id,
                     error: err.to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-                })
-                .await;
+                });
             return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
         }
     }
 
     let upstream_res = {
+        let mut h2_sender = None;
         let mut guard = shared_sender.lock().await;
         if let Some(sender) = guard.as_mut() {
             let closed = match sender {
@@ -749,20 +921,27 @@ async fn forward_mitm_request(
                 Err(err) => {
                     let _ = ctx
                         .storage
-                        .record_flow_event(FlowLifecycleEvent::Failed {
+                        .record_flow_event_fast(FlowLifecycleEvent::Failed {
                             id: flow_id,
                             error: err.to_string(),
                             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-                        })
-                        .await;
+                        });
                     return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
                 }
             }
         }
-        let sender = guard.as_mut().expect("upstream sender populated");
-        match sender {
-            UpstreamSender::Http1(s) => s.send_request(proxy_req).await,
-            UpstreamSender::Http2(s) => s.send_request(proxy_req).await,
+        if let Some(UpstreamSender::Http2(s)) = guard.as_ref() {
+            h2_sender = Some(s.clone());
+        }
+        if let Some(mut s) = h2_sender {
+            drop(guard);
+            s.send_request(proxy_req).await
+        } else {
+            let UpstreamSender::Http1(s) = guard.as_mut().expect("upstream sender populated")
+            else {
+                unreachable!("h2 handled above")
+            };
+            s.send_request(proxy_req).await
         }
     };
 
@@ -771,19 +950,132 @@ async fn forward_mitm_request(
         Err(err) => {
             let _ = ctx
                 .storage
-                .record_flow_event(FlowLifecycleEvent::Failed {
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: flow_id,
                     error: err.to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
-                })
-                .await;
+                });
             return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
         }
     };
 
-    finalize_proxied_response(res, flow_ctx, flow_id, started_at_ms, start, req_bytes_acc, &ctx).await
+    finalize_proxied_response(
+        res,
+        flow_ctx,
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes_acc,
+        req_headers,
+        req_body_sample,
+        &ctx,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn forward_map_remote(
+    mut proxy_req: ProxyRequest,
+    flow_ctx: FlowContext,
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes_acc: Arc<AtomicU64>,
+    req_headers: Vec<HeaderPair>,
+    req_body_sample: Option<Bytes>,
+    scheme: String,
+    host: String,
+    port: u16,
+    path_and_query: String,
+    preserve_host: bool,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    let is_https = scheme.eq_ignore_ascii_case("https");
+    let default_port = if is_https { 443 } else { 80 };
+    let authority = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else if port == default_port {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+
+    if !preserve_host
+        && let Ok(hv) = HeaderValue::from_str(&authority)
+    {
+        proxy_req.headers_mut().insert(HOST, hv);
+    }
+
+    let upstream_res = if is_https {
+        let target_uri = format!("https://{authority}{path_and_query}")
+            .parse::<Uri>()
+            .unwrap_or_else(|_| proxy_req.uri().clone());
+        if let Ok(pq) = path_and_query.parse::<Uri>() {
+            *proxy_req.uri_mut() = pq;
+        }
+        let offered = vec![b"http/1.1".to_vec()];
+        match connect_upstream_sender(&ctx.upstream_tls, &host, &host, port, &offered).await {
+            Ok((mut sender, negotiated)) => {
+                if negotiated.as_deref() == Some(b"h2") {
+                    *proxy_req.uri_mut() = target_uri;
+                }
+                match &mut sender {
+                    UpstreamSender::Http1(s) => s.send_request(proxy_req).await.map_err(|e| e.to_string()),
+                    UpstreamSender::Http2(s) => s.send_request(proxy_req).await.map_err(|e| e.to_string()),
+                }
+            }
+            Err(err) => {
+                let _ = ctx
+                    .storage
+                    .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                        id: flow_id,
+                        error: err.to_string(),
+                        duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    });
+                return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
+            }
+        }
+    } else {
+        let target_uri = match format!("http://{authority}{path_and_query}").parse::<Uri>() {
+            Ok(u) => u,
+            Err(e) => return simple_response(StatusCode::BAD_GATEWAY, &format!("invalid Map Remote URI: {e}")),
+        };
+        *proxy_req.uri_mut() = target_uri;
+        ctx.http_client
+            .request(proxy_req)
+            .await
+            .map_err(|e| e.to_string())
+    };
+
+    let res = match upstream_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: err.to_string(),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return simple_response(StatusCode::BAD_GATEWAY, &format!("map remote error: {err}"));
+        }
+    };
+
+    finalize_proxied_response(
+        res,
+        flow_ctx,
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes_acc,
+        req_headers,
+        req_body_sample,
+        ctx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn finalize_proxied_response(
     upstream_res: Response<Incoming>,
     mut flow_ctx: FlowContext,
@@ -791,6 +1083,8 @@ async fn finalize_proxied_response(
     started_at_ms: u64,
     start: Instant,
     req_bytes_acc: Arc<AtomicU64>,
+    req_headers: Vec<HeaderPair>,
+    req_body_sample: Option<Bytes>,
     ctx: &ProxyContext,
 ) -> ProxyResponse {
     let ttfb_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -814,32 +1108,39 @@ async fn finalize_proxied_response(
 
     let _ = ctx
         .storage
-        .record_flow_event(FlowLifecycleEvent::ResponseHead {
+        .record_flow_event_fast(FlowLifecycleEvent::ResponseHead {
             id: flow_id,
             status,
             http_version,
             headers: res_headers,
-            content_type,
+            content_type: content_type.clone(),
             ttfb_ms,
-        })
-        .await;
+        });
 
-    let res_writer = ctx
+    let ai_tap = AiResponseTap::maybe_create(
+        ctx.ai_store.as_ref(),
+        &flow_ctx.meta,
+        &req_headers,
+        req_body_sample.as_deref(),
+        status,
+        content_type.as_deref(),
+        None,
+    );
+
+    let res_recorder = ctx
         .storage
-        .create_blob_writer(flow_id, BodyPart::Response)
-        .await
-        .ok();
+        .create_async_blob_recorder(flow_id, BodyPart::Response);
     let storage_for_res = Arc::clone(&ctx.storage);
     let wrapped_body = RecordingBody::new(
         res_inner_body,
-        res_writer,
-        Box::new(move |res| {
-            let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        res_recorder,
+        start,
+        Box::new(move |res, total_ms| {
             let req_bytes = req_bytes_acc.load(Ordering::Acquire);
             let (res_bytes, response_body, response_preview) = match res {
                 Ok(finished) => (
                     finished.handle.raw_size,
-                    Some(finished.handle),
+                    (finished.handle.raw_size > 0).then_some(finished.handle),
                     finished.preview,
                 ),
                 Err(_) => (0, None, String::new()),
@@ -852,29 +1153,219 @@ async fn finalize_proxied_response(
                 ttfb_ms: Some(ttfb_ms),
                 total_ms,
             };
-            spawn_record(
-                storage_for_res,
-                FlowLifecycleEvent::Completed {
-                    id: flow_id,
-                    status: Some(status),
-                    req_bytes,
-                    res_bytes,
-                    response_body,
-                    response_preview,
-                    timing,
-                },
-            );
+            let _ = storage_for_res.record_flow_event_fast(FlowLifecycleEvent::Completed {
+                id: flow_id,
+                status: Some(status),
+                req_bytes,
+                res_bytes,
+                response_body,
+                response_preview,
+                timing,
+            });
         }),
     )
+    .with_side_tap(ai_tap)
     .boxed();
 
     Response::from_parts(res_parts, wrapped_body)
 }
 
-fn spawn_record(storage: Arc<dyn StorageSink>, event: FlowLifecycleEvent) {
-    tokio::spawn(async move {
-        let _ = storage.record_flow_event(event).await;
-    });
+async fn prepare_request_body(
+    body: Incoming,
+    flow_id: FlowId,
+    meta: &FlowMeta,
+    req_headers: &[HeaderPair],
+    start: Instant,
+    req_bytes_acc: &Arc<AtomicU64>,
+    ctx: &ProxyContext,
+) -> (Option<Bytes>, ProxyBody) {
+    let should_buffer_for_ai = ctx.ai_store.is_some()
+        && meta.method.eq_ignore_ascii_case("POST")
+        && AiResponseTap::is_candidate(&meta.method, &meta.path, req_headers);
+
+    if should_buffer_for_ai {
+        match body.boxed().collect().await {
+            Ok(collected) => {
+                let bytes = collected.to_bytes();
+                let len = bytes.len() as u64;
+                req_bytes_acc.store(len, Ordering::Release);
+                if let Some(mut recorder) = ctx
+                    .storage
+                    .create_async_blob_recorder(flow_id, BodyPart::Request)
+                {
+                    recorder.feed_chunk(&bytes);
+                    let storage = Arc::clone(&ctx.storage);
+                    recorder.finish(Box::new(move |res| {
+                        if let Ok(finished) = res
+                            && finished.handle.raw_size > 0
+                        {
+                            let _ = storage.record_flow_event_fast(
+                                FlowLifecycleEvent::RequestBodyRecorded {
+                                    id: flow_id,
+                                    body: finished.handle,
+                                    preview: finished.preview,
+                                },
+                            );
+                        }
+                    }));
+                }
+                let sample = (bytes.len() <= MAX_AI_REQUEST_CAPTURE_BYTES).then(|| bytes.clone());
+                let forward = Full::new(bytes)
+                    .map_err(|never| match never {})
+                    .boxed();
+                return (sample, forward);
+            }
+            Err(_) => {
+                return (
+                    None,
+                    Empty::<Bytes>::new()
+                        .map_err(|never| match never {})
+                        .boxed(),
+                );
+            }
+        }
+    }
+
+    // Fast path for non-AI traffic: zero buffering, pure streaming pass-through.
+    let req_recorder = ctx
+        .storage
+        .create_async_blob_recorder(flow_id, BodyPart::Request);
+    let storage_for_req = Arc::clone(&ctx.storage);
+    let req_bytes_for_cb = Arc::clone(req_bytes_acc);
+    let req_body = RecordingBody::new(
+        body.boxed(),
+        req_recorder,
+        start,
+        Box::new(move |res, _elapsed_ms| {
+            if let Ok(finished) = res
+                && finished.handle.raw_size > 0
+            {
+                req_bytes_for_cb.store(finished.handle.raw_size, Ordering::Release);
+                let _ = storage_for_req.record_flow_event_fast(
+                    FlowLifecycleEvent::RequestBodyRecorded {
+                        id: flow_id,
+                        body: finished.handle,
+                        preview: finished.preview,
+                    },
+                );
+            }
+        }),
+    )
+    .boxed();
+    (None, req_body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_synthetic_response(
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes: u64,
+    status: u16,
+    content_type: String,
+    extra_headers: Vec<HeaderPair>,
+    body: Bytes,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+
+    let mut builder = Response::builder()
+        .status(status_code)
+        .header(CONTENT_TYPE, content_type.as_str())
+        .header(CONTENT_LENGTH, body.len())
+        .header("X-OpenCharles-Mock", "map-local");
+    for h in &extra_headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(h.name.as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    let res = builder
+        .body(
+            Full::new(body.clone())
+                .map_err(|never| match never {})
+                .boxed(),
+        )
+        .unwrap_or_else(|_| simple_response(status_code, "synthetic response error"));
+
+    let res_headers = extract_headers(res.headers());
+    let _ = ctx
+        .storage
+        .record_flow_event_fast(FlowLifecycleEvent::ResponseHead {
+            id: flow_id,
+            status,
+            http_version: "HTTP/1.1".to_string(),
+            headers: res_headers,
+            content_type: Some(content_type),
+            ttfb_ms: elapsed_ms,
+        });
+
+    let storage = Arc::clone(&ctx.storage);
+    let body_len = body.len() as u64;
+    if let Some(mut recorder) = ctx
+        .storage
+        .create_async_blob_recorder(flow_id, BodyPart::Response)
+    {
+        recorder.feed_chunk(&body);
+        recorder.finish(Box::new(move |finished| {
+            let (res_bytes, response_body, response_preview) = match finished {
+                Ok(fb) => (
+                    fb.handle.raw_size,
+                    (fb.handle.raw_size > 0).then_some(fb.handle),
+                    fb.preview,
+                ),
+                Err(_) => (body_len, None, String::new()),
+            };
+            let _ = storage.record_flow_event_fast(FlowLifecycleEvent::Completed {
+                id: flow_id,
+                status: Some(status),
+                req_bytes,
+                res_bytes,
+                response_body,
+                response_preview,
+                timing: TimingMetrics {
+                    started_at_ms,
+                    ttfb_ms: Some(elapsed_ms),
+                    total_ms: elapsed_ms,
+                    ..TimingMetrics::default()
+                },
+            });
+        }));
+    } else {
+        let _ = ctx
+            .storage
+            .record_flow_event_fast(FlowLifecycleEvent::Completed {
+                id: flow_id,
+                status: Some(status),
+                req_bytes,
+                res_bytes: body_len,
+                response_body: None,
+                response_preview: String::from_utf8_lossy(&body[..body.len().min(4096)]).into_owned(),
+                timing: TimingMetrics {
+                    started_at_ms,
+                    ttfb_ms: Some(elapsed_ms),
+                    total_ms: elapsed_ms,
+                    ..TimingMetrics::default()
+                },
+            });
+    }
+
+    res
+}
+
+fn record_replay_nonce(
+    headers: &mut HeaderMap,
+    flow_id: FlowId,
+    replay_map: &parking_lot::Mutex<HashMap<String, FlowId>>,
+) {
+    if let Some(val) = headers.remove(REPLAY_NONCE_HEADER)
+        && let Ok(nonce) = val.to_str()
+    {
+        replay_map.lock().insert(nonce.to_string(), flow_id);
+    }
 }
 
 async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, OchError> {

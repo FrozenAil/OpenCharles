@@ -15,17 +15,38 @@ use serde_json::Value;
 
 pub use l1_ring::{DEFAULT_L1_CAPACITY, HotRingBuffer};
 pub use l2_sqlite::SqliteIndex;
-pub use l3_blob::{BlobStreamWriter, CasBlobStore, DEFAULT_MAX_BODY_BYTES, FinishedBlob};
+pub use l3_blob::{
+    AsyncBlobDone, AsyncBlobRecorder, BlobStreamWriter, CasBlobStore, DEFAULT_MAX_BODY_BYTES,
+    FinishedBlob, INLINE_BODY_THRESHOLD,
+};
 
 /// Storage seam consumed by `och-proxy` and `och-host`.
 #[async_trait]
 pub trait StorageSink: Send + Sync {
     async fn record_flow_event(&self, event: FlowLifecycleEvent) -> Result<(), OchError>;
+
+    /// Non-blocking hot-path event enqueue (no boxed future or `tokio::spawn`).
+    fn record_flow_event_fast(&self, event: FlowLifecycleEvent) -> Result<(), OchError> {
+        let _ = event;
+        Ok(())
+    }
+
     async fn create_blob_writer(
         &self,
         flow_id: FlowId,
         part: BodyPart,
     ) -> Result<BlobStreamWriter, OchError>;
+
+    /// Returns a hot-path recorder that keeps `0..=4 KiB` bodies in memory and spills larger
+    /// bodies onto dedicated background OS threads.
+    fn create_async_blob_recorder(
+        &self,
+        _flow_id: FlowId,
+        _part: BodyPart,
+    ) -> Option<AsyncBlobRecorder> {
+        None
+    }
+
     async fn query_viewport(&self, query: &ViewportQuery) -> Result<ViewportSnapshot, OchError>;
     async fn read_blob_slice(
         &self,
@@ -107,10 +128,12 @@ impl StorageEngine {
     }
 
     pub async fn flush(&self) -> Result<(), OchError> {
+        self.l3.flush_async().await;
         self.l2.flush().await
     }
 
     pub async fn shutdown(&self) -> Result<(), OchError> {
+        self.l3.flush_async().await;
         self.l2.shutdown().await
     }
 
@@ -132,12 +155,24 @@ impl StorageSink for StorageEngine {
         self.record_event_sync(event)
     }
 
+    fn record_flow_event_fast(&self, event: FlowLifecycleEvent) -> Result<(), OchError> {
+        self.record_event_sync(event)
+    }
+
     async fn create_blob_writer(
         &self,
         flow_id: FlowId,
         part: BodyPart,
     ) -> Result<BlobStreamWriter, OchError> {
         self.l3.create_writer(flow_id, part)
+    }
+
+    fn create_async_blob_recorder(
+        &self,
+        flow_id: FlowId,
+        part: BodyPart,
+    ) -> Option<AsyncBlobRecorder> {
+        Some(self.l3.create_async_recorder(flow_id, part))
     }
 
     async fn query_viewport(&self, query: &ViewportQuery) -> Result<ViewportSnapshot, OchError> {
@@ -321,5 +356,30 @@ mod tests {
             .unwrap();
         assert_eq!(tail.len(), 16, "decompressed blob must stop strictly at 32 MiB cap");
         assert!(tail.iter().all(|&b| b == b'A'));
+    }
+
+    #[test]
+    fn empty_and_small_bodies_skip_l3_disk_and_read_transparently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasBlobStore::open(dir.path(), DEFAULT_MAX_BODY_BYTES).unwrap();
+
+        let empty = store.create_writer(FlowId(1), BodyPart::Request).unwrap().finish().unwrap();
+        assert_eq!(empty.handle.raw_size, 0);
+        assert!(empty.handle.inline_b64.is_none());
+        assert_eq!(store.read_slice(&empty.handle, 0, 16).unwrap().len(), 0);
+        assert_eq!(store.count_unique_blobs().unwrap(), 0);
+
+        let small_payload = vec![b'x'; INLINE_BODY_THRESHOLD];
+        let mut w_small = store.create_writer(FlowId(2), BodyPart::Response).unwrap();
+        w_small.write_chunk(&small_payload).unwrap();
+        let small = w_small.finish().unwrap();
+        assert_eq!(small.handle.raw_size, INLINE_BODY_THRESHOLD as u64);
+        assert!(small.handle.is_inline());
+        assert!(!small.handle.compressed);
+        assert_eq!(store.count_unique_blobs().unwrap(), 0);
+
+        let slice = store.read_slice(&small.handle, 100, 256).unwrap();
+        assert_eq!(slice.len(), 256);
+        assert!(slice.iter().all(|&b| b == b'x'));
     }
 }

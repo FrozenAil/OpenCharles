@@ -67,11 +67,14 @@ impl ResolvesServerCert for DynamicSniCertResolver {
     }
 }
 
+type ServerConfigKey = (String, Vec<Vec<u8>>);
+
 /// Builds `rustls::ServerConfig` acceptors backed by dynamic ECDSA certs from [`CertificateAuthority`].
 #[derive(Clone)]
 pub struct DownstreamTlsAcceptor {
     ca: Arc<CertificateAuthority>,
     resolver_cache: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
+    server_config_cache: Arc<RwLock<HashMap<ServerConfigKey, Arc<ServerConfig>>>>,
 }
 
 impl DownstreamTlsAcceptor {
@@ -79,6 +82,7 @@ impl DownstreamTlsAcceptor {
         Self {
             ca,
             resolver_cache: Arc::new(RwLock::new(HashMap::new())),
+            server_config_cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -106,25 +110,36 @@ impl DownstreamTlsAcceptor {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let fallback_key = self.prepare_host(fallback_host).await?;
-        let resolver = Arc::new(DynamicSniCertResolver::new(
-            Arc::clone(&self.ca),
-            normalize_host(fallback_host),
-        ));
-        resolver
-            .key_cache
-            .write()
-            .insert(normalize_host(fallback_host), fallback_key);
+        let normalized = normalize_host(fallback_host);
+        let cache_key = (normalized.clone(), alpn_protocols.clone());
+        let cfg = if let Some(cached) = self.server_config_cache.read().get(&cache_key) {
+            Arc::clone(cached)
+        } else {
+            let fallback_key = self.prepare_host(&normalized).await?;
+            let resolver = Arc::new(DynamicSniCertResolver::new(
+                Arc::clone(&self.ca),
+                normalized.clone(),
+            ));
+            resolver
+                .key_cache
+                .write()
+                .insert(normalized, fallback_key);
 
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let mut cfg = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| OchError::tls(format!("failed to build server TLS versions: {e}")))?
-            .with_no_client_auth()
-            .with_cert_resolver(resolver);
-        cfg.alpn_protocols = alpn_protocols;
+            let provider = Arc::new(aws_lc_rs::default_provider());
+            let mut built = ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| OchError::tls(format!("failed to build server TLS versions: {e}")))?
+                .with_no_client_auth()
+                .with_cert_resolver(resolver);
+            built.alpn_protocols = alpn_protocols;
+            let arc_cfg = Arc::new(built);
+            self.server_config_cache
+                .write()
+                .insert(cache_key, Arc::clone(&arc_cfg));
+            arc_cfg
+        };
 
-        let acceptor = TlsAcceptor::from(Arc::new(cfg));
+        let acceptor = TlsAcceptor::from(cfg);
         acceptor
             .accept(stream)
             .await

@@ -22,6 +22,18 @@ struct Args {
 
     #[arg(long)]
     extra_root_ca: Option<PathBuf>,
+
+    #[arg(long)]
+    rules: Option<PathBuf>,
+
+    #[arg(long)]
+    import_charles: Option<PathBuf>,
+
+    #[arg(long)]
+    mcp_http: Option<SocketAddr>,
+
+    #[arg(long)]
+    mcp_discovery: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -41,6 +53,10 @@ async fn main() {
         mitm_hosts: args.mitm_hosts,
         strip_alt_svc: !args.no_strip_alt_svc,
         extra_root_ca_pem: args.extra_root_ca,
+        rules_path: args.rules,
+        import_charles_xml_path: args.import_charles,
+        mcp_http_addr: args.mcp_http,
+        mcp_discovery_path: args.mcp_discovery,
         ..HostConfig::default()
     };
 
@@ -54,6 +70,9 @@ async fn main() {
 
     println!("LISTEN_ADDR={}", host.listen_addr());
     println!("CA_CERT={}", host.ca_cert_path().display());
+    if let Some(mcp_addr) = host.mcp_http_addr() {
+        println!("MCP_ADDR={mcp_addr}");
+    }
     let _ = std::io::stdout().flush();
 
     wait_for_shutdown_signal().await;

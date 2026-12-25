@@ -51,6 +51,16 @@ impl HotRingBuffer {
         self.len() == 0
     }
 
+    /// Clears all hot L1 summaries and bumps revision, returning the evicted count.
+    pub fn clear(&self) -> usize {
+        let mut guard = self.state.write();
+        let count = guard.entries.len();
+        guard.order.clear();
+        guard.entries.clear();
+        self.revision.fetch_add(1, Ordering::Release);
+        count
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }

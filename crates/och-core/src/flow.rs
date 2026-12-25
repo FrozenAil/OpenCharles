@@ -86,6 +86,7 @@ pub enum FlowState {
 pub enum InterceptDecision {
     MitmInspect,
     Tunnel,
+    TunnelPinned,
     Block { status: u16, reason: String },
 }
 
@@ -105,7 +106,7 @@ impl HeaderPair {
     }
 }
 
-/// Content-addressed blob reference stored in L3.
+/// Content-addressed blob reference stored in L3 or inlined for small (`<= 4 KiB`) bodies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobHandle {
     pub hash_hex: String,
@@ -113,6 +114,29 @@ pub struct BlobHandle {
     pub stored_size: u64,
     pub compressed: bool,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_b64: Option<String>,
+}
+
+impl BlobHandle {
+    pub fn empty() -> Self {
+        Self {
+            hash_hex: String::new(),
+            raw_size: 0,
+            stored_size: 0,
+            compressed: false,
+            truncated: false,
+            inline_b64: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.raw_size == 0
+    }
+
+    pub fn is_inline(&self) -> bool {
+        self.inline_b64.is_some()
+    }
 }
 
 /// Metadata extracted from a non-destructive TLS ClientHello sniff.
@@ -125,6 +149,8 @@ pub struct TlsMetadata {
     pub ja3_raw: Option<String>,
     pub ja3_hash: Option<String>,
     pub mitm_applied: bool,
+    #[serde(default)]
+    pub pinned_bypass: bool,
 }
 
 /// Per-flow timing breakdown in milliseconds.

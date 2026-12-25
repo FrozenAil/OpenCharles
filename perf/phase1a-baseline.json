@@ -1,0 +1,104 @@
+{
+  "phase": "phase1a",
+  "recorded_at": "2026-12-25",
+  "environment": {
+    "os": "macOS 26.7.3 (25G342)",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_gb": 48,
+    "rustc": "1.100.1",
+    "profile": "release"
+  },
+  "binary_sizes": {
+    "och": "23M",
+    "opencharlesd": "21M"
+  },
+  "benchmarks": {
+    "http": {
+      "mode": "http",
+      "requests": 5000,
+      "concurrency": 50,
+      "isolated_daemon": true,
+      "cold_start_ms": 25.01,
+      "idle_rss_mb": 8.61,
+      "post_load_rss_mb": 23.89,
+      "peak_rss_mb": 23.89,
+      "direct_rps": 104538,
+      "proxy_rps": 74998,
+      "direct_p50_ms": 0.458,
+      "direct_p95_ms": 0.684,
+      "direct_p99_ms": 0.792,
+      "proxy_p50_ms": 0.630,
+      "proxy_p95_ms": 0.925,
+      "proxy_p99_ms": 1.220,
+      "added_latency_p50_ms": 0.172,
+      "added_latency_p95_ms": 0.241,
+      "added_latency_p99_ms": 0.428
+    },
+    "https_mitm": {
+      "mode": "https_mitm",
+      "requests": 2000,
+      "concurrency": 32,
+      "isolated_daemon": true,
+      "cold_start_ms": 25.95,
+      "idle_rss_mb": 9.69,
+      "post_load_rss_mb": 23.47,
+      "peak_rss_mb": 23.47,
+      "direct_rps": 136705,
+      "proxy_rps": 67823,
+      "direct_p50_ms": 0.199,
+      "direct_p95_ms": 0.302,
+      "direct_p99_ms": 0.369,
+      "proxy_p50_ms": 0.403,
+      "proxy_p95_ms": 0.624,
+      "proxy_p99_ms": 0.955,
+      "added_latency_p50_ms": 0.204,
+      "added_latency_p95_ms": 0.322,
+      "added_latency_p99_ms": 0.586
+    }
+  },
+  "comparison_vs_phase0": {
+    "http": {
+      "proxy_rps_phase0": 5651,
+      "proxy_rps_phase1a": 74998,
+      "proxy_rps_speedup_x": 13.27,
+      "added_latency_p50_ms_phase0": 8.224,
+      "added_latency_p50_ms_phase1a": 0.172,
+      "added_latency_p50_reduction_pct": 97.9,
+      "added_latency_p95_ms_phase0": 12.339,
+      "added_latency_p95_ms_phase1a": 0.241,
+      "added_latency_p95_reduction_pct": 98.0,
+      "added_latency_p99_ms_phase0": 14.394,
+      "added_latency_p99_ms_phase1a": 0.428,
+      "added_latency_p99_reduction_pct": 97.0,
+      "idle_rss_mb_phase0": 6.91,
+      "idle_rss_mb_phase1a": 8.61,
+      "peak_rss_mb_phase0": 21.50,
+      "peak_rss_mb_phase1a": 23.89
+    },
+    "https_mitm": {
+      "proxy_rps_phase0": 5246,
+      "proxy_rps_phase1a": 67823,
+      "proxy_rps_speedup_x": 12.93,
+      "added_latency_p50_ms_phase0": 5.605,
+      "added_latency_p50_ms_phase1a": 0.204,
+      "added_latency_p50_reduction_pct": 96.4,
+      "added_latency_p95_ms_phase0": 8.642,
+      "added_latency_p95_ms_phase1a": 0.322,
+      "added_latency_p95_reduction_pct": 96.3,
+      "added_latency_p99_ms_phase0": 11.426,
+      "added_latency_p99_ms_phase1a": 0.586,
+      "added_latency_p99_reduction_pct": 94.9,
+      "idle_rss_mb_phase0": 7.17,
+      "idle_rss_mb_phase1a": 9.69,
+      "peak_rss_mb_phase0": 22.36,
+      "peak_rss_mb_phase1a": 23.47
+    }
+  },
+  "notes": [
+    "Measured steady-state isolated opencharlesd startup (after macOS code-signing cache warm-up): 25.01 ms HTTP, 25.95 ms HTTPS MITM.",
+    "Both HTTP (+0.428 ms P99 overhead) and HTTPS MITM (+0.586 ms P99 overhead) now surpass the architecture < 0.8 ms added P99 latency target while sustaining 67,823-74,998 req/s.",
+    "Key optimizations: (1) empty and <= 4 KiB bodies skip L3 CAS disk files entirely via inline BlobHandle::inline_b64 in L2 SQLite; (2) > 4 KiB zstd compression, hashing, temp-file creation, and atomic rename run on 2 dedicated OS spill threads (och-l3-spill-*) completely off Tokio workers; (3) SQLite writer uses prepare_cached and deduplicates FTS5 refreshes to once per FlowId per micro-batch; (4) RecordingBody eliminates Arc<Mutex<...>>, HTTP/2 clones SendRequest outside the mutex, DownstreamTlsAcceptor caches ServerConfig, empty request bodies skip RequestBodyRecorded events, and non-AI GET requests exit zero-allocation."
+  ]
+}

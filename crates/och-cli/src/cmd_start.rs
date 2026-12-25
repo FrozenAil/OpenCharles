@@ -17,6 +17,18 @@ pub struct StartArgs {
 
     #[arg(long)]
     pub no_strip_alt_svc: bool,
+
+    #[arg(long)]
+    pub rules: Option<PathBuf>,
+
+    #[arg(long)]
+    pub import_charles: Option<PathBuf>,
+
+    #[arg(long)]
+    pub mcp_http: Option<SocketAddr>,
+
+    #[arg(long)]
+    pub mcp_discovery: Option<PathBuf>,
 }
 
 pub async fn run_start(args: StartArgs) -> i32 {
@@ -25,6 +37,10 @@ pub async fn run_start(args: StartArgs) -> i32 {
         data_dir: args.data_dir,
         mitm_hosts: args.mitm_hosts,
         strip_alt_svc: !args.no_strip_alt_svc,
+        rules_path: args.rules,
+        import_charles_xml_path: args.import_charles,
+        mcp_http_addr: args.mcp_http,
+        mcp_discovery_path: args.mcp_discovery,
         ..HostConfig::default()
     };
 
@@ -38,6 +54,9 @@ pub async fn run_start(args: StartArgs) -> i32 {
 
     println!("OpenCharles proxy listening on http://{}", host.listen_addr());
     println!("CA certificate: {}", host.ca_cert_path().display());
+    if let Some(mcp_addr) = host.mcp_http_addr() {
+        println!("MCP Streamable HTTP: http://{mcp_addr}/mcp");
+    }
     println!("Press Ctrl-C to stop.");
 
     wait_for_shutdown().await;

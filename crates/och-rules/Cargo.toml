@@ -1,0 +1,23 @@
+[package]
+name = "och-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+och-core.workspace = true
+arc-swap.workspace = true
+base64.workspace = true
+bytes.workspace = true
+fancy-regex.workspace = true
+globset.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

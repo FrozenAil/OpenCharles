@@ -52,6 +52,7 @@ mod tests {
                 ja3_raw: None,
                 ja3_hash: None,
                 mitm_applied: true,
+                pinned_bypass: false,
             }),
             started_at_ms: 1_700_000_000_000,
         };

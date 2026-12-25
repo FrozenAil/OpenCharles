@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 och-core.workspace = true
+base64.workspace = true
 rusqlite.workspace = true
 zstd.workspace = true
 blake3.workspace = true

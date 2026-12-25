@@ -78,3 +78,69 @@ async fn och_run_injects_isolated_env_and_captures_child_traffic() {
 
     server.abort();
 }
+
+#[test]
+fn och_rules_import_charles_and_ai_summary_cli_smoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let xml_path = dir.path().join("charles.xml");
+    let rules_json_path = dir.path().join("rules.json");
+
+    let xml = r#"<?xml version='1.0' encoding='UTF-8' ?>
+    <charles-export>
+      <sslProxying>
+        <enabled>true</enabled>
+        <locations>
+          <locationMatch><location><host>api.example.com</host><port>443</port></location></locationMatch>
+        </locations>
+      </sslProxying>
+      <mapLocal>
+        <toolEnabled>true</toolEnabled>
+        <mappings>
+          <mapLocalMapping>
+            <sourceLocation><protocol>https</protocol><host>api.example.com</host><path>/mock</path></sourceLocation>
+            <dest>/tmp/mock.json</dest>
+            <enabled>true</enabled>
+          </mapLocalMapping>
+        </mappings>
+      </mapLocal>
+    </charles-export>"#;
+    std::fs::write(&xml_path, xml).unwrap();
+
+    let och_bin = env!("CARGO_BIN_EXE_och");
+    let import_out = Command::new(och_bin)
+        .args([
+            "rules",
+            "import-charles",
+            xml_path.to_str().unwrap(),
+            "--output",
+            rules_json_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn och rules import-charles");
+    let import_stderr = String::from_utf8_lossy(&import_out.stderr);
+    assert!(
+        import_out.status.success(),
+        "import-charles failed: stderr={import_stderr}"
+    );
+    assert!(rules_json_path.exists());
+    let rules_text = std::fs::read_to_string(&rules_json_path).unwrap();
+    assert!(rules_text.contains("api.example.com"));
+
+    let ai_out = Command::new(och_bin)
+        .args([
+            "ai-summary",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("spawn och ai-summary");
+    let ai_stdout = String::from_utf8_lossy(&ai_out.stdout);
+    let ai_stderr = String::from_utf8_lossy(&ai_out.stderr);
+    assert!(
+        ai_out.status.success(),
+        "ai-summary failed: stdout={ai_stdout}\nstderr={ai_stderr}"
+    );
+    let summary: serde_json::Value = serde_json::from_str(&ai_stdout).expect("valid JSON summary");
+    assert_eq!(summary["trace_count"], 0);
+}

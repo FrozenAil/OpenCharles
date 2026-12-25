@@ -647,7 +647,7 @@ fn pick_pct(sorted: &[f64], p: f64) -> f64 {
 }
 
 fn print_bench_table(r: &BenchReport) {
-    println!("=== OpenCharles Phase 0 Loopback Benchmark ({}) ===", r.mode);
+    println!("=== OpenCharles Phase 1A Loopback Benchmark ({}) ===", r.mode);
     println!("Requests / Concurrency : {} / {}", r.requests, r.concurrency);
     println!(
         "Target Process         : {}",

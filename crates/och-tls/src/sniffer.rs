@@ -44,6 +44,7 @@ impl ClientHelloInfo {
             ja3_raw: Some(self.ja3_raw.clone()),
             ja3_hash: Some(self.ja3_hash.clone()),
             mitm_applied,
+            pinned_bypass: false,
         }
     }
 }

@@ -37,13 +37,33 @@ pub enum RuleVerdict {
         status: u16,
         reason: String,
     },
+    SyntheticResponse {
+        status: u16,
+        content_type: String,
+        headers: Vec<och_core::HeaderPair>,
+        body: Bytes,
+    },
+    MapRemote {
+        scheme: String,
+        host: String,
+        port: u16,
+        path_and_query: String,
+        preserve_host: bool,
+        preserve_header_case: bool,
+    },
     Abort,
 }
 
-/// Interceptor abstraction boundary for SSL Proxying routing, Map/Rewrite, Breakpoints, etc.
+/// Interceptor abstraction boundary for SSL Proxying routing, Map/Rewrite, Adaptive Pinning, etc.
 #[async_trait]
 pub trait TrafficInterceptor: Send + Sync {
     async fn on_connect(&self, ctx: &ConnectContext) -> InterceptDecision;
+
+    fn on_tls_handshake_failure(&self, _host: &str, _error: &str) -> bool {
+        false
+    }
+
+    fn on_tls_handshake_success(&self, _host: &str) {}
 
     async fn on_request(
         &self,

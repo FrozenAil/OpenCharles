@@ -20,6 +20,16 @@ static GHP_KEY_RE: LazyLock<Regex> =
 static AKIA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("valid AKIA regex"));
 
+static AIZA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bAIza[0-9A-Za-z_-]{20,}").expect("valid AIza regex"));
+
+static QUERY_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)([?&](?:api_key|api-key|apikey|key|token|access_token|refresh_token|client_secret|password|secret|sig|signature)=)(\[REDACTED:[^\]\s]+\]|[^&#\s"']+)"#,
+    )
+    .expect("valid query secret regex")
+});
+
 static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(Bearer\s+)([^\s\x22\x27,;]+)").expect("valid Bearer regex")
 });
@@ -83,7 +93,20 @@ impl Redactor {
             .collect()
     }
 
-    /// Deterministically redacts secrets embedded in arbitrary text or JSON bodies.
+    /// Redacts sensitive query parameters in a URL or path string while preserving parameter names.
+    pub fn redact_url(&self, url_or_path: &str) -> String {
+        let out = QUERY_SECRET_RE.replace_all(url_or_path, |caps: &regex::Captures<'_>| {
+            let val = &caps[2];
+            if is_already_redacted(val) {
+                return caps[0].to_string();
+            }
+            let prefix = classify_secret_prefix(val, "secret");
+            format!("{}{}", &caps[1], Self::redact_secret(prefix, val))
+        });
+        out.into_owned()
+    }
+
+    /// Deterministically redacts secrets embedded in arbitrary text, URLs, or JSON bodies.
     pub fn redact_text(&self, input: &str) -> String {
         let out = JSON_SECRET_FIELD_RE.replace_all(input, |caps: &regex::Captures<'_>| {
             let val = &caps[2];
@@ -92,6 +115,14 @@ impl Redactor {
             }
             let prefix = classify_secret_prefix(val, "secret");
             format!("{}{}{}", &caps[1], Self::redact_secret(prefix, val), &caps[3])
+        });
+        let out = QUERY_SECRET_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
+            let val = &caps[2];
+            if is_already_redacted(val) {
+                return caps[0].to_string();
+            }
+            let prefix = classify_secret_prefix(val, "secret");
+            format!("{}{}", &caps[1], Self::redact_secret(prefix, val))
         });
         let out = BEARER_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
             let token = &caps[2];
@@ -114,6 +145,9 @@ impl Redactor {
         });
         let out = AKIA_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
             Self::redact_secret("akia", &caps[0])
+        });
+        let out = AIZA_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
+            Self::redact_secret("aiza", &caps[0])
         });
         out.into_owned()
     }
@@ -146,6 +180,8 @@ fn classify_secret_prefix(value: &str, default_prefix: &'static str) -> &'static
         "ghp"
     } else if value.starts_with("AKIA") && value.len() == 20 {
         "akia"
+    } else if value.starts_with("AIza") {
+        "aiza"
     } else {
         default_prefix
     }
@@ -278,5 +314,18 @@ mod tests {
         assert_eq!(out[0].value, "safe-value");
         assert_eq!(out[1].name, "Authorization");
         assert!(out[1].value.starts_with("Bearer [REDACTED:bearer#"));
+    }
+
+    #[test]
+    fn redacts_query_secrets_and_google_api_keys_idempotently() {
+        let r = Redactor::new();
+        let url = "https://api.example.com/v1/orders?api_key=querysecret999&page=2&token=AIzaSyDummyKey0123456789abcdef";
+        let redacted = r.redact_url(url);
+        assert!(!redacted.contains("querysecret999"));
+        assert!(!redacted.contains("AIzaSyDummyKey"));
+        assert!(redacted.contains("api_key=[REDACTED:secret#"));
+        assert!(redacted.contains("token=[REDACTED:aiza#"));
+        assert!(redacted.contains("page=2"));
+        assert_eq!(r.redact_url(&redacted), redacted);
     }
 }

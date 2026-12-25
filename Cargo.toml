@@ -6,6 +6,10 @@ members = [
     "crates/och-tls",
     "crates/och-redact",
     "crates/och-storage",
+    "crates/och-rules",
+    "crates/och-ai",
+    "crates/och-capture",
+    "crates/och-mcp",
     "crates/och-proxy",
     "crates/och-host",
     "crates/och-cli",
@@ -23,26 +27,34 @@ och-cert = { path = "crates/och-cert" }
 och-tls = { path = "crates/och-tls" }
 och-redact = { path = "crates/och-redact" }
 och-storage = { path = "crates/och-storage" }
+och-rules = { path = "crates/och-rules" }
+och-ai = { path = "crates/och-ai" }
+och-capture = { path = "crates/och-capture" }
+och-mcp = { path = "crates/och-mcp" }
 och-proxy = { path = "crates/och-proxy" }
 och-host = { path = "crates/och-host" }
 
 bytes = "1"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 async-trait = "0.1"
 parking_lot = "0.12"
+arc-swap = "1.9"
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",
     "net",
     "io-util",
+    "io-std",
     "sync",
     "time",
     "fs",
     "signal",
     "process",
 ] }
+tokio-util = { version = "0.7", features = ["rt"] }
 http = "1"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = [
@@ -71,7 +83,18 @@ blake3 = "1"
 zstd = "0.13"
 rusqlite = { version = "0.44", default-features = false, features = ["cache", "bundled"] }
 regex = "1"
+fancy-regex = "0.22"
 globset = "0.4"
+roxmltree = "0.21"
+schemars = "1"
+rmcp = { version = "3.17", default-features = false, features = [
+    "base64",
+    "macros",
+    "schemars",
+    "server",
+    "transport-io",
+    "transport-streamable-http-server",
+] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

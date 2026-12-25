@@ -12,7 +12,12 @@ path = "src/main.rs"
 [dependencies]
 och-core.workspace = true
 och-cert.workspace = true
+och-capture.workspace = true
+och-rules.workspace = true
+och-ai.workspace = true
+och-mcp.workspace = true
 och-host.workspace = true
+och-storage.workspace = true
 clap.workspace = true
 tokio.workspace = true
 hyper.workspace = true

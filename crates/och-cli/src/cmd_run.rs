@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::Args;
+use och_capture::ProxyEnvInjector;
 use och_core::FlowSummary;
 use och_host::{HostConfig, OpenCharlesHost};
 use tokio::process::Command;
@@ -13,6 +14,20 @@ pub struct RunArgs {
 
     #[arg(long, value_delimiter = ',')]
     pub mitm_hosts: Vec<String>,
+
+    #[arg(long)]
+    pub rules: Option<PathBuf>,
+
+    #[arg(long)]
+    pub import_charles: Option<PathBuf>,
+
+    /// Start an ephemeral loopback MCP Streamable HTTP server alongside the proxy.
+    #[arg(long)]
+    pub mcp: bool,
+
+    /// Bind MCP Streamable HTTP server to an explicit loopback address.
+    #[arg(long)]
+    pub mcp_http: Option<SocketAddr>,
 
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -40,11 +55,20 @@ pub async fn run_command(args: RunArgs) -> i32 {
         args.mitm_hosts
     };
 
+    let mcp_http_addr = args
+        .mcp_http
+        .or_else(|| args.mcp.then(|| SocketAddr::from(([127, 0, 0, 1], 0))));
+    let mcp_discovery_path = mcp_http_addr.map(|_| data_dir.join("mcp-discovery.json"));
+
     let host = match OpenCharlesHost::start(HostConfig {
         listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         data_dir,
         mitm_hosts,
         strip_alt_svc: true,
+        rules_path: args.rules,
+        import_charles_xml_path: args.import_charles,
+        mcp_http_addr,
+        mcp_discovery_path,
         ..HostConfig::default()
     })
     .await
@@ -56,8 +80,9 @@ pub async fn run_command(args: RunArgs) -> i32 {
         }
     };
 
-    let proxy_url = format!("http://{}", host.listen_addr());
-    let ca_path = host.ca_cert_path().display().to_string();
+    if let Some(mcp_addr) = host.mcp_http_addr() {
+        eprintln!("OpenCharles MCP Streamable HTTP: http://{mcp_addr}/mcp");
+    }
 
     let (program, cmd_args) = match args.command.split_first() {
         Some((p, rest)) => (p, rest),
@@ -67,22 +92,11 @@ pub async fn run_command(args: RunArgs) -> i32 {
         }
     };
 
-    let status = Command::new(program)
-        .args(cmd_args)
-        .env("HTTP_PROXY", &proxy_url)
-        .env("HTTPS_PROXY", &proxy_url)
-        .env("ALL_PROXY", &proxy_url)
-        .env("http_proxy", &proxy_url)
-        .env("https_proxy", &proxy_url)
-        .env("all_proxy", &proxy_url)
-        .env("SSL_CERT_FILE", &ca_path)
-        .env("NODE_EXTRA_CA_CERTS", &ca_path)
-        .env("REQUESTS_CA_BUNDLE", &ca_path)
-        .env("CURL_CA_BUNDLE", &ca_path)
-        .env("NO_PROXY", "localhost,127.0.0.1")
-        .env("no_proxy", "localhost,127.0.0.1")
-        .status()
-        .await;
+    let injector = ProxyEnvInjector::new(host.listen_addr(), host.ca_cert_path());
+    let mut cmd = Command::new(program);
+    cmd.args(cmd_args);
+    injector.apply_tokio(&mut cmd);
+    let status = cmd.status().await;
 
     let exit_code = match status {
         Ok(st) => st.code().unwrap_or(1),
@@ -97,6 +111,18 @@ pub async fn run_command(args: RunArgs) -> i32 {
     let _ = host.storage().flush().await;
     let flows = host.storage().list_summaries();
     print_summary_table(&flows);
+
+    let ai_summary = host.ai_session_summary();
+    if ai_summary.trace_count > 0 {
+        println!(
+            "AI Traces: {} | in={} out={} cached={} | est_cost=${:.6}",
+            ai_summary.trace_count,
+            ai_summary.total_input_tokens,
+            ai_summary.total_output_tokens,
+            ai_summary.total_cached_tokens,
+            ai_summary.total_estimated_cost_usd
+        );
+    }
 
     let _ = host.shutdown().await;
     exit_code
