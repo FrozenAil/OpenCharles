@@ -253,6 +253,7 @@ impl OpenCharlesHost {
         detail.summary.path = self.redactor.redact_url(&detail.summary.path);
         detail.request_headers = self.redactor.redact_headers(&detail.request_headers);
         detail.response_headers = self.redactor.redact_headers(&detail.response_headers);
+        detail.response_trailers = self.redactor.redact_headers(&detail.response_trailers);
         detail.request_preview = self.redactor.redact_text(&detail.request_preview);
         detail.response_preview = self.redactor.redact_text(&detail.response_preview);
         detail
@@ -393,8 +394,9 @@ impl OpenCharlesHost {
 
     /// Executes an edited HTTP/HTTPS request through the live OpenCharles proxy listener.
     pub async fn compose_execute(&self, draft: ComposeDraft) -> Result<FlowSummary, OchError> {
+        let bound_addr = self.listen_addr();
         execute_compose_draft(
-            self.listen_addr,
+            bound_addr,
             &self.ca,
             &self.storage,
             &self.replay_map,
@@ -432,7 +434,7 @@ impl OpenCharlesHost {
             let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
                 break;
             };
-            let listen_addr = self.listen_addr;
+            let listen_addr = self.listen_addr();
             let ca = Arc::clone(&self.ca);
             let storage = Arc::clone(&self.storage);
             let replay_map = Arc::clone(&self.replay_map);
@@ -1330,6 +1332,12 @@ fn ingest_imported_detail(storage: &StorageEngine, fid: FlowId, mut detail: Flow
         response_preview: detail.response_preview.clone(),
         timing: detail.timing.clone(),
     });
+    if !detail.response_trailers.is_empty() {
+        let _ = storage.record_event_sync(FlowLifecycleEvent::ResponseTrailersRecorded {
+            id: fid,
+            trailers: detail.response_trailers,
+        });
+    }
 }
 
 fn parse_har_entry(entry: &serde_json::Value, id: u64) -> Option<FlowDetail> {
@@ -1394,6 +1402,11 @@ fn parse_har_entry(entry: &serde_json::Value, id: u64) -> Option<FlowDetail> {
             duration_ms,
             mitm: true,
             error: None,
+            paused: false,
+            row_flags_ext: 0,
+            ai_model: None,
+            rule_badge: None,
+            process_name: None,
         },
         url,
         http_version: req
@@ -1403,6 +1416,7 @@ fn parse_har_entry(entry: &serde_json::Value, id: u64) -> Option<FlowDetail> {
             .to_string(),
         request_headers: req_headers,
         response_headers: res_headers,
+        response_trailers: Vec::new(),
         request_body: None,
         response_body: None,
         request_preview,
@@ -1519,6 +1533,11 @@ fn parse_chlsj_entry(entry: &serde_json::Value, id: u64) -> Option<FlowDetail> {
             duration_ms,
             mitm: true,
             error: None,
+            paused: false,
+            row_flags_ext: 0,
+            ai_model: None,
+            rule_badge: None,
+            process_name: None,
         },
         url: format!("{scheme}://{authority}{path}"),
         http_version: entry
@@ -1528,6 +1547,7 @@ fn parse_chlsj_entry(entry: &serde_json::Value, id: u64) -> Option<FlowDetail> {
             .to_string(),
         request_headers: req_headers,
         response_headers: res_headers,
+        response_trailers: Vec::new(),
         request_body: None,
         response_body: None,
         request_preview: req_preview,

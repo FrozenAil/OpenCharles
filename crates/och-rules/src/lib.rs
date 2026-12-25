@@ -4,21 +4,27 @@ pub mod matcher;
 pub mod model;
 pub mod regex_router;
 pub mod ssl;
+pub mod throttle;
 
 pub use charles_xml::{CharlesImportReport, import_charles_xml};
 pub use engine::{
-    CompiledRuleSet, ResolvedMapLocal, ResolvedMapRemote, RuleEngine, RuleTestResult,
-    infer_mime_from_ext,
+    CompiledRuleSet, MatchedBreakpoint, ResolvedMapLocal, ResolvedMapRemote, RuleEngine,
+    RuleTestResult, infer_mime_from_ext,
 };
 pub use matcher::{CompiledMatcher, HeaderCondition, RequestMatchInput, RuleMatcher};
 pub use model::{
-    MapLocalRule, MapRemoteRule, RewriteAction, RewriteActionKind, RewritePhase, RewriteRule,
-    RuleEntry, RuleSetConfig, RuleToolKind, TextMatch,
+    BreakpointRule, BreakpointTimeoutAction, MapLocalRule, MapRemoteRule, RewriteAction,
+    RewriteActionKind, RewritePhase, RewriteRule, RuleEntry, RuleSetConfig, RuleToolKind,
+    ScriptRule, TextMatch,
 };
 pub use regex_router::{CompiledRegex, DEFAULT_BACKTRACK_LIMIT};
 pub use ssl::{
     DEFAULT_PINNING_THRESHOLD, LocationPattern, PinnedHostInfo, PinningTracker, SslDecision,
     SslProxyingConfig,
+};
+pub use throttle::{
+    CompiledThrottleHandle, ThrottleConfig, ThrottlePreset, ThrottleProfile, ThrottleRule,
+    TokenBucket,
 };
 
 #[cfg(test)]

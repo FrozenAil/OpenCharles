@@ -65,6 +65,15 @@ pub trait TrafficInterceptor: Send + Sync {
 
     fn on_tls_handshake_success(&self, _host: &str) {}
 
+    /// Wait-free throttle handle lookup for `host:port` (returns `None` when disabled/unmatched).
+    fn resolve_throttle(
+        &self,
+        _host: &str,
+        _port: u16,
+    ) -> Option<Arc<och_rules::CompiledThrottleHandle>> {
+        None
+    }
+
     async fn on_request(
         &self,
         _ctx: &mut FlowContext,

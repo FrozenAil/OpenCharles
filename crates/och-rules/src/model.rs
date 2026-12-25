@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::matcher::RuleMatcher;
 use crate::ssl::{LocationPattern, SslProxyingConfig};
+use crate::throttle::{ThrottleConfig, ThrottleRule};
 
 fn default_true() -> bool {
     true
@@ -12,6 +13,14 @@ fn default_true() -> bool {
 
 fn default_status_200() -> u16 {
     200
+}
+
+fn default_breakpoint_timeout_secs() -> u32 {
+    30
+}
+
+fn default_script_timeout_ms() -> u32 {
+    250
 }
 
 /// Map Local rule serving a local file/directory or inline response directly from OpenCharles.
@@ -148,13 +157,61 @@ pub struct RewriteRule {
     pub actions: Vec<RewriteAction>,
 }
 
-/// Identifies one of the three declarative traffic transformation rule tools.
+/// Timeout policy applied when an interactive breakpoint exceeds its TTL.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointTimeoutAction {
+    #[default]
+    AutoContinue,
+    Abort,
+}
+
+/// Interactive breakpoint rule pausing matching requests and/or responses before forwarding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakpointRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub matcher: RuleMatcher,
+    #[serde(default = "default_true")]
+    pub intercept_request: bool,
+    #[serde(default)]
+    pub intercept_response: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_timeout: Option<BreakpointTimeoutAction>,
+}
+
+/// Sandboxed QuickJS scripting rule executing in `och-script`'s isolated worker pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub matcher: RuleMatcher,
+    pub phase: RewritePhase,
+    #[serde(default)]
+    pub include_body: bool,
+    #[serde(default = "default_script_timeout_ms")]
+    pub timeout_ms: u32,
+    #[serde(default = "default_true")]
+    pub fail_open: bool,
+    pub code: String,
+}
+
+/// Identifies one of the declarative traffic transformation rule tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleToolKind {
     MapLocal,
     MapRemote,
     Rewrite,
+    Breakpoints,
+    Throttle,
+    Scripts,
 }
 
 /// Complete persisted declarative ruleset.
@@ -174,6 +231,20 @@ pub struct RuleSetConfig {
     pub map_remote: Vec<MapRemoteRule>,
     #[serde(default)]
     pub rewrite: Vec<RewriteRule>,
+    #[serde(default)]
+    pub breakpoints_enabled: bool,
+    #[serde(default = "default_breakpoint_timeout_secs")]
+    pub breakpoint_default_timeout_secs: u32,
+    #[serde(default)]
+    pub breakpoint_default_timeout_action: BreakpointTimeoutAction,
+    #[serde(default)]
+    pub breakpoints: Vec<BreakpointRule>,
+    #[serde(default)]
+    pub throttle: ThrottleConfig,
+    #[serde(default = "default_true")]
+    pub scripts_enabled: bool,
+    #[serde(default)]
+    pub scripts: Vec<ScriptRule>,
 }
 
 impl Default for RuleSetConfig {
@@ -186,6 +257,13 @@ impl Default for RuleSetConfig {
             map_local: Vec::new(),
             map_remote: Vec::new(),
             rewrite: Vec::new(),
+            breakpoints_enabled: false,
+            breakpoint_default_timeout_secs: 30,
+            breakpoint_default_timeout_action: BreakpointTimeoutAction::AutoContinue,
+            breakpoints: Vec::new(),
+            throttle: ThrottleConfig::default(),
+            scripts_enabled: true,
+            scripts: Vec::new(),
         }
     }
 }
@@ -199,4 +277,8 @@ pub enum RuleEntry {
     MapLocal(MapLocalRule),
     MapRemote(MapRemoteRule),
     Rewrite(RewriteRule),
+    Breakpoint(BreakpointRule),
+    Throttle(ThrottleRule),
+    ThrottleSettings(ThrottleConfig),
+    Script(ScriptRule),
 }

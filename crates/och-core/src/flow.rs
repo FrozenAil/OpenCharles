@@ -164,12 +164,42 @@ pub struct TimingMetrics {
     pub total_ms: f64,
 }
 
+/// `OCHV v1.1` row state tag representing an active Breakpoint pause.
+pub const OCHV_STATE_PAUSED: u8 = 6;
+
+/// `OCHV v1.1` row flag bitmask constants.
+pub const ROW_FLAG_MITM: u8 = 0x01;
+pub const ROW_FLAG_IS_AI: u8 = 0x02;
+pub const ROW_FLAG_HAS_RULE_HIT: u8 = 0x04;
+pub const ROW_FLAG_PINNED_BYPASS: u8 = 0x08;
+pub const ROW_FLAG_IS_WEBSOCKET: u8 = 0x10;
+pub const ROW_FLAG_IS_GRPC: u8 = 0x20;
+pub const ROW_FLAG_IS_THROTTLED: u8 = 0x40;
+
+/// Returns `true` if the `Content-Type` header denotes gRPC, ConnectRPC, or raw Protobuf.
+pub fn is_grpc_or_connect_content_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let b = ct.trim().as_bytes();
+    (b.len() >= 16 && b[..16].eq_ignore_ascii_case(b"application/grpc"))
+        || (b.len() >= 20 && b[..20].eq_ignore_ascii_case(b"application/connect+"))
+        || (b.len() >= 17 && b[..17].eq_ignore_ascii_case(b"application/proto"))
+}
+
 /// Local originating process attribution metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub name: String,
     pub executable: Option<String>,
+}
+
+impl ProcessInfo {
+    /// Display label encoded into `OCHV v1.1` (`"<name> (<pid>)"`).
+    pub fn display_label(&self) -> String {
+        format!("{} ({})", self.name, self.pid)
+    }
 }
 
 /// Compact metadata describing a request or tunnel at start time.
@@ -207,10 +237,21 @@ pub struct FlowSummary {
     pub duration_ms: f64,
     pub mitm: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub row_flags_ext: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
 }
 
 impl FlowSummary {
     pub fn from_meta(meta: &FlowMeta, initial_state: FlowState) -> Self {
+        let pinned = meta.tls.as_ref().is_some_and(|t| t.pinned_bypass);
         Self {
             id: meta.id,
             state: initial_state,
@@ -227,7 +268,63 @@ impl FlowSummary {
             duration_ms: 0.0,
             mitm: meta.tls.as_ref().is_some_and(|t| t.mitm_applied),
             error: None,
+            paused: false,
+            row_flags_ext: if pinned { ROW_FLAG_PINNED_BYPASS } else { 0 },
+            ai_model: None,
+            rule_badge: None,
+            process_name: meta.process.as_ref().map(ProcessInfo::display_label),
         }
+    }
+
+    /// Returns the `OCHV v1.1` state tag (`0..=6`, where `6` = Paused).
+    pub fn effective_state_tag(&self) -> u8 {
+        if self.paused {
+            return OCHV_STATE_PAUSED;
+        }
+        match self.state {
+            FlowState::Pending => 0,
+            FlowState::Streaming => 1,
+            FlowState::Completed => 2,
+            FlowState::Tunneled => 3,
+            FlowState::Blocked => 4,
+            FlowState::Failed => 5,
+        }
+    }
+
+    /// Returns the lowercase state name including `"paused"`.
+    pub fn effective_state_name(&self) -> &'static str {
+        if self.paused {
+            return "paused";
+        }
+        match self.state {
+            FlowState::Pending => "pending",
+            FlowState::Streaming => "streaming",
+            FlowState::Completed => "completed",
+            FlowState::Tunneled => "tunneled",
+            FlowState::Blocked => "blocked",
+            FlowState::Failed => "failed",
+        }
+    }
+
+    /// Computes the `OCHV v1.1` `rowFlags` bitmask (`0x01..0x40`).
+    pub fn computed_row_flags(&self) -> u8 {
+        let mut flags = self.row_flags_ext;
+        if self.mitm {
+            flags |= ROW_FLAG_MITM;
+        }
+        if self.ai_model.is_some()
+            || crate::viewport::is_ai_endpoint_hint(
+                &self.host,
+                &self.path,
+                self.content_type.as_deref(),
+            )
+        {
+            flags |= ROW_FLAG_IS_AI;
+        }
+        if is_grpc_or_connect_content_type(self.content_type.as_deref()) {
+            flags |= ROW_FLAG_IS_GRPC;
+        }
+        flags
     }
 }
 
@@ -239,6 +336,8 @@ pub struct FlowDetail {
     pub http_version: String,
     pub request_headers: Vec<HeaderPair>,
     pub response_headers: Vec<HeaderPair>,
+    #[serde(default)]
+    pub response_trailers: Vec<HeaderPair>,
     pub request_body: Option<BlobHandle>,
     pub response_body: Option<BlobHandle>,
     pub request_preview: String,
@@ -289,6 +388,27 @@ pub enum FlowLifecycleEvent {
         id: FlowId,
         error: String,
         duration_ms: f64,
+    },
+    ResponseTrailersRecorded {
+        id: FlowId,
+        trailers: Vec<HeaderPair>,
+    },
+    BreakpointStateChanged {
+        id: FlowId,
+        paused: bool,
+    },
+    MetadataAnnotated {
+        id: FlowId,
+        add_flags: u8,
+        ai_model: Option<String>,
+        rule_badge: Option<String>,
+        method: Option<String>,
+        scheme: Option<String>,
+        host: Option<String>,
+        port: Option<u16>,
+        path: Option<String>,
+        url: Option<String>,
+        request_headers: Option<Vec<HeaderPair>>,
     },
 }
 

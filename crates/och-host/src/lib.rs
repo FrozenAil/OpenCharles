@@ -1,9 +1,10 @@
+pub mod control_api;
 pub mod desktop_ops;
 pub mod frame;
 
 use std::collections::HashMap;
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,38 +12,51 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::header::{CONTENT_LENGTH, HOST, HeaderName, HeaderValue};
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use http::{Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use och_ai::{
     AiSessionSummary, AiTraceFilter, AiTraceRecord, AiTraceStore, PromptDiffReport, diff_prompts,
 };
+use och_capture::ProcessResolver;
 use och_cert::CertificateAuthority;
 use och_core::{BodyPart, FlowId, FlowState, FlowSummary, OchError, ViewportQuery, now_epoch_ms};
 use och_mcp::{
-    McpHostBridge, McpHttpHandle, OpenCharlesMcpServer, ReplayFlowParams, start_streamable_http,
+    ManageBreakpointsBridgeParams, McpHostBridge, McpHttpHandle, OpenCharlesMcpServer,
+    ReplayFlowParams, start_streamable_http,
+};
+use och_proto::{
+    GrpcFrameDecoder, ProtoService, ReflectionRpcReply, ReflectionTransport,
+    ServerReflectionRequest, ServerReflectionResponse, StreamFrameStore, encode_grpc_frame,
 };
 use och_proxy::{
-    ProxyConfig, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER, RuleBasedTrafficInterceptor,
+    BreakpointEdit, BreakpointQueue, BreakpointResolution, ProxyConfig, ProxyExtensions,
+    ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER, RuleBasedTrafficInterceptor,
 };
 use och_redact::Redactor;
 use och_rules::{
     CharlesImportReport, LocationPattern, RuleEngine, RuleEntry, RuleSetConfig, RuleTestResult,
     RuleToolKind, SslProxyingConfig,
 };
+use och_script::ScriptPool;
 use och_storage::{StorageConfig, StorageEngine};
-use och_tls::RustlsUpstreamProvider;
+use och_tls::{RustlsUpstreamProvider, UpstreamTlsProvider};
 use parking_lot::RwLock;
+use prost::Message as _;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
+pub use control_api::{
+    ControlApiHandle, ControlApiState, DaemonDiscovery, generate_control_token, start_control_api,
+};
 pub use desktop_ops::{
     BlobWindow, CaTrustInfo, CasBlobWindow, ComposeDraft, ComposeHeader,
     DesktopProxyCaptureManager, McpClientSnippets, ProxyCaptureMode, RepeatAdvancedParams,
@@ -50,7 +64,7 @@ pub use desktop_ops::{
     SessionExportScope, SessionImportReport, SystemProxyStatus, parse_curl_to_draft,
     process_rss_bytes_current,
 };
-pub use frame::{decode_viewport_frame, encode_viewport_frame};
+pub use frame::{OCHV_HEADER_FLAG_EXT_V1_1, decode_viewport_frame, encode_viewport_frame};
 
 pub const VIEWPORT_TICK_INTERVAL: Duration = Duration::from_millis(33); // ~30 Hz
 
@@ -69,6 +83,9 @@ pub struct HostConfig {
     pub mcp_http_addr: Option<SocketAddr>,
     pub mcp_discovery_path: Option<PathBuf>,
     pub enable_ai_inspector: bool,
+    pub enable_control_api: bool,
+    pub control_api_addr: Option<SocketAddr>,
+    pub write_daemon_json: bool,
     pub storage: StorageConfig,
 }
 
@@ -85,34 +102,151 @@ impl Default for HostConfig {
             mcp_http_addr: None,
             mcp_discovery_path: None,
             enable_ai_inspector: true,
+            enable_control_api: false,
+            control_api_addr: None,
+            write_daemon_json: false,
             storage: StorageConfig::default(),
         }
     }
 }
 
+struct H2ReflectionTransport {
+    upstream: Arc<RustlsUpstreamProvider>,
+}
+
+#[async_trait]
+impl ReflectionTransport for H2ReflectionTransport {
+    async fn call_reflection(
+        &self,
+        authority: &str,
+        reflection_path: &str,
+        requests: Vec<ServerReflectionRequest>,
+        timeout: Duration,
+    ) -> Result<ReflectionRpcReply, OchError> {
+        let (host, port) = split_host_port(authority, 443);
+        let fut = async {
+            let tcp = TcpStream::connect((host.as_str(), port)).await?;
+            let _ = tcp.set_nodelay(true);
+            let conn = self.upstream.connect(tcp, &host, &[b"h2".to_vec()]).await?;
+            if conn.negotiated_alpn.as_deref() != Some(b"h2") {
+                return Err(OchError::protocol("upstream did not negotiate HTTP/2 for reflection"));
+            }
+            let (mut sender, h2_conn) =
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(conn.stream))
+                    .await
+                    .map_err(|e| OchError::protocol(format!("reflection H2 handshake failed: {e}")))?;
+            tokio::spawn(async move {
+                let _ = h2_conn.await;
+            });
+
+            let mut body_bytes = Vec::new();
+            for r in requests {
+                body_bytes.extend_from_slice(&encode_grpc_frame(&r.encode_to_vec(), 0));
+            }
+            let uri = format!("https://{authority}{reflection_path}")
+                .parse::<Uri>()
+                .map_err(|e| OchError::invalid_input(format!("invalid reflection URI: {e}")))?;
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header(CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .body(Full::new(Bytes::from(body_bytes)))
+                .map_err(|e| OchError::protocol(format!("reflection request build failed: {e}")))?;
+
+            let res = sender
+                .send_request(req)
+                .await
+                .map_err(|e| OchError::protocol(format!("reflection send failed: {e}")))?;
+            let header_status = res
+                .headers()
+                .get("grpc-status")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<i32>().ok());
+            let collected = res
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| OchError::protocol(format!("reflection body read failed: {e}")))?;
+            let trailer_status = collected
+                .trailers()
+                .and_then(|t| t.get("grpc-status"))
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<i32>().ok());
+            let grpc_status = trailer_status.or(header_status).unwrap_or(0);
+            let mut splitter = GrpcFrameDecoder::new(None);
+            let frames = splitter.push(&collected.to_bytes())?;
+            let mut responses = Vec::new();
+            for f in frames {
+                if let Ok(decoded) = ServerReflectionResponse::decode(f.payload.as_ref()) {
+                    responses.push(decoded);
+                }
+            }
+            Ok(ReflectionRpcReply {
+                grpc_status,
+                responses,
+            })
+        };
+        tokio::time::timeout(timeout, fut)
+            .await
+            .map_err(|_| OchError::protocol("gRPC reflection timed out"))?
+    }
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> (String, u16) {
+    let trimmed = authority.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((ipv6, after)) = rest.split_once(']')
+    {
+        let p = after
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (ipv6.to_string(), p);
+    }
+    if let Some((h, p)) = trimmed.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h.to_string(), port);
+    }
+    (trimmed.to_string(), default_port)
+}
+
 struct HostBridgeImpl {
-    listen_addr: SocketAddr,
+    listen_addr: Arc<RwLock<SocketAddr>>,
+    allow_lan: Arc<AtomicBool>,
     ca_cert_path: PathBuf,
     ca: Arc<CertificateAuthority>,
     storage: Arc<StorageEngine>,
     rules: Arc<RuleEngine>,
     ai_traces: Arc<AiTraceStore>,
+    breakpoints: Arc<BreakpointQueue>,
+    frame_store: Arc<StreamFrameStore>,
     replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
 }
 
 #[async_trait]
 impl McpHostBridge for HostBridgeImpl {
     fn proxy_listen_addr(&self) -> Option<SocketAddr> {
-        Some(self.listen_addr)
+        Some(*self.listen_addr.read())
     }
 
     fn ca_cert_path(&self) -> Option<PathBuf> {
         Some(self.ca_cert_path.clone())
     }
 
+    fn allow_lan(&self) -> bool {
+        self.allow_lan.load(Ordering::Acquire)
+    }
+
+    fn pending_breakpoint_count(&self) -> usize {
+        self.breakpoints.pending_count()
+    }
+
     async fn replay_flow(&self, req: ReplayFlowParams) -> Result<FlowSummary, OchError> {
+        let addr = *self.listen_addr.read();
         execute_replay_flow(
-            self.listen_addr,
+            addr,
             &self.ca,
             &self.storage,
             &self.replay_map,
@@ -124,22 +258,83 @@ impl McpHostBridge for HostBridgeImpl {
     async fn clear_session(&self, clear_pinned: bool) -> Result<usize, OchError> {
         let cleared = self.storage.l1().clear();
         self.ai_traces.clear();
+        self.frame_store.clear();
         if clear_pinned {
             self.rules.pinning().clear();
         }
         Ok(cleared)
     }
+
+    async fn manage_breakpoints(&self, req: ManageBreakpointsBridgeParams) -> Result<Value, OchError> {
+        match req.action.trim().to_ascii_lowercase().as_str() {
+            "list_pending" => Ok(json!({
+                "pending": self.breakpoints.list_pending(),
+                "overflow_bypassed": self.breakpoints.overflow_bypassed_count(),
+                "timed_out": self.breakpoints.timed_out_count(),
+            })),
+            "abort_all" => {
+                let count = self.breakpoints.abort_all();
+                Ok(json!({ "ok": true, "aborted_count": count }))
+            }
+            "abort" => {
+                let hit_id = req
+                    .hit_id
+                    .ok_or_else(|| OchError::invalid_input("missing hit_id for abort"))?;
+                let ok = self.breakpoints.resolve(hit_id, BreakpointResolution::Abort);
+                Ok(json!({ "ok": ok, "hit_id": hit_id }))
+            }
+            "execute" => {
+                let hit_id = req
+                    .hit_id
+                    .ok_or_else(|| OchError::invalid_input("missing hit_id for execute"))?;
+                let edit = BreakpointEdit {
+                    method: req.method,
+                    scheme: req.scheme,
+                    host: req.host,
+                    port: req.port,
+                    path: req.path,
+                    query: req.query,
+                    status: req.status,
+                    replace_headers: None,
+                    patch_headers: req
+                        .patch_headers
+                        .map(|list| list.into_iter().map(Into::into).collect()),
+                    remove_headers: req.remove_headers,
+                    body_text: req.body,
+                    body_b64: req.body_base64,
+                };
+                let ok = self
+                    .breakpoints
+                    .resolve(hit_id, BreakpointResolution::Execute(Box::new(edit)));
+                Ok(json!({ "ok": ok, "hit_id": hit_id }))
+            }
+            other => Err(OchError::invalid_input(format!(
+                "invalid manage_breakpoints action '{other}'"
+            ))),
+        }
+    }
 }
 
 /// Unified headless business host composing CA, TLS, three-tier storage, lock-free rules,
-/// AI Inspector, MITM proxy, deterministic redaction gate, MCP server, and 30 Hz viewport frames.
+/// Breakpoints, Throttle, gRPC/ConnectRPC/WS `och-proto`, QuickJS `och-script`,
+/// PID attribution, AI Inspector, MITM proxy, deterministic redaction gate, 14-tool MCP server,
+/// loopback Bearer Control API, and 30 Hz `OCHV v1.1` viewport frames.
 pub struct OpenCharlesHost {
-    listen_addr: SocketAddr,
+    listen_addr_shared: Arc<RwLock<SocketAddr>>,
+    mcp_addr_shared: Arc<RwLock<Option<SocketAddr>>>,
+    allow_lan: Arc<AtomicBool>,
     ca_cert_path: PathBuf,
     ca: Arc<CertificateAuthority>,
+    upstream: Arc<RustlsUpstreamProvider>,
     storage: Arc<StorageEngine>,
     rules: Arc<RuleEngine>,
     ai_traces: Arc<AiTraceStore>,
+    breakpoints: Arc<BreakpointQueue>,
+    proto: Arc<ProtoService>,
+    frame_store: Arc<StreamFrameStore>,
+    scripts: Arc<ScriptPool>,
+    process_resolver: Arc<ProcessResolver>,
+    interceptor: Arc<RuleBasedTrafficInterceptor>,
     replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
     redactor: Redactor,
     strip_alt_svc: Arc<AtomicBool>,
@@ -151,6 +346,8 @@ pub struct OpenCharlesHost {
     proxy: Option<ProxyHandle>,
     mcp_server: OpenCharlesMcpServer,
     mcp_http: Option<McpHttpHandle>,
+    control_api: Option<ControlApiHandle>,
+    enable_ai_inspector: bool,
 }
 
 impl OpenCharlesHost {
@@ -188,34 +385,60 @@ impl OpenCharlesHost {
         let replay_map = Arc::new(parking_lot::Mutex::new(HashMap::new()));
         let storage = Arc::new(StorageEngine::open(&config.data_dir, config.storage)?);
         let strip_alt_svc = Arc::new(AtomicBool::new(config.strip_alt_svc));
-        let interceptor = Arc::new(RuleBasedTrafficInterceptor::new_shared(
-            Arc::clone(&rules),
-            Arc::clone(&strip_alt_svc),
-        ));
 
-        let proxy = ProxyServer::bind_with_extensions(
+        let breakpoints = Arc::new(BreakpointQueue::new());
+        breakpoints.set_storage(storage.clone());
+        let scripts = Arc::new(ScriptPool::new());
+        let proto = Arc::new(ProtoService::new(Some(&config.data_dir)));
+        proto.set_reflection_transport(Arc::new(H2ReflectionTransport {
+            upstream: Arc::clone(&upstream),
+        }));
+        let frame_store = Arc::new(StreamFrameStore::open(&config.data_dir)?);
+        let process_resolver = Arc::new(ProcessResolver::new());
+
+        let interceptor = Arc::new(
+            RuleBasedTrafficInterceptor::new_shared(
+                Arc::clone(&rules),
+                Arc::clone(&strip_alt_svc),
+            )
+            .with_scripts(Arc::clone(&scripts))
+            .with_breakpoints(Arc::clone(&breakpoints))
+            .with_storage(storage.clone()),
+        );
+
+        let proxy = ProxyServer::bind_with_phase2_extensions(
             ProxyConfig {
                 listen_addr: config.listen_addr,
                 strip_alt_svc: config.strip_alt_svc,
                 ..ProxyConfig::default()
             },
             Arc::clone(&ca),
-            upstream,
-            interceptor,
+            upstream.clone(),
+            interceptor.clone(),
             storage.clone(),
             config.enable_ai_inspector.then(|| Arc::clone(&ai_traces)),
             Arc::clone(&replay_map),
+            ProxyExtensions {
+                process_resolver: Some(Arc::clone(&process_resolver)),
+                proto_service: Some(Arc::clone(&proto)),
+                frame_store: Some(Arc::clone(&frame_store)),
+            },
         )
         .await?;
         let listen_addr = proxy.listen_addr();
+        let allow_lan = Arc::new(AtomicBool::new(!listen_addr.ip().is_loopback()));
+        let listen_addr_shared = Arc::new(RwLock::new(listen_addr));
 
         let bridge = Arc::new(HostBridgeImpl {
-            listen_addr,
+            listen_addr: Arc::clone(&listen_addr_shared),
+            allow_lan: Arc::clone(&allow_lan),
             ca_cert_path: ca_cert_path.clone(),
             ca: Arc::clone(&ca),
             storage: Arc::clone(&storage),
             rules: Arc::clone(&rules),
             ai_traces: Arc::clone(&ai_traces),
+            breakpoints: Arc::clone(&breakpoints),
+            frame_store: Arc::clone(&frame_store),
             replay_map: Arc::clone(&replay_map),
         });
         let mcp_server = OpenCharlesMcpServer::new(
@@ -223,7 +446,8 @@ impl OpenCharlesHost {
             Arc::clone(&rules),
             Arc::clone(&ai_traces),
             bridge,
-        );
+        )
+        .with_proto(Arc::clone(&proto), Some(Arc::clone(&frame_store)));
 
         let mcp_http = if let Some(mcp_addr) = config.mcp_http_addr {
             Some(
@@ -233,6 +457,7 @@ impl OpenCharlesHost {
         } else {
             None
         };
+        let mcp_addr_shared = Arc::new(RwLock::new(mcp_http.as_ref().map(McpHttpHandle::listen_addr)));
 
         let viewport_query = Arc::new(RwLock::new(ViewportQuery::default()));
         let query_seq = Arc::new(AtomicU64::new(0));
@@ -272,13 +497,51 @@ impl OpenCharlesHost {
             }
         });
 
+        let control_api = if config.enable_control_api {
+            let bind_addr = config
+                .control_api_addr
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+            let c_storage = Arc::clone(&storage);
+            let c_query = Arc::clone(&viewport_query);
+            let state = ControlApiState {
+                auth_token: generate_control_token(),
+                proxy_addr: Arc::clone(&listen_addr_shared),
+                mcp_addr: Arc::clone(&mcp_addr_shared),
+                allow_lan: Arc::clone(&allow_lan),
+                storage: Arc::clone(&storage),
+                rules: Arc::clone(&rules),
+                breakpoints: Arc::clone(&breakpoints),
+                proto: Arc::clone(&proto),
+                frame_store: Arc::clone(&frame_store),
+                scripts: Arc::clone(&scripts),
+                frame_tx: frame_tx.clone(),
+                current_frame: Arc::new(move || {
+                    let q = c_query.read().clone();
+                    encode_viewport_frame(&c_storage.query_viewport_sync(&q))
+                }),
+            };
+            let disc_dir = config.write_daemon_json.then_some(config.data_dir.as_path());
+            Some(start_control_api(bind_addr, state, disc_dir).await?)
+        } else {
+            None
+        };
+
         Ok(Self {
-            listen_addr,
+            listen_addr_shared,
+            mcp_addr_shared,
+            allow_lan,
             ca_cert_path,
             ca,
+            upstream,
             storage,
             rules,
             ai_traces,
+            breakpoints,
+            proto,
+            frame_store,
+            scripts,
+            process_resolver,
+            interceptor,
             replay_map,
             redactor: Redactor::new(),
             strip_alt_svc,
@@ -290,11 +553,96 @@ impl OpenCharlesHost {
             proxy: Some(proxy),
             mcp_server,
             mcp_http,
+            control_api,
+            enable_ai_inspector: config.enable_ai_inspector,
         })
     }
 
     pub fn listen_addr(&self) -> SocketAddr {
-        self.listen_addr
+        *self.listen_addr_shared.read()
+    }
+
+    pub fn allow_lan(&self) -> bool {
+        self.allow_lan.load(Ordering::Acquire)
+    }
+
+    pub fn breakpoints(&self) -> &Arc<BreakpointQueue> {
+        &self.breakpoints
+    }
+
+    pub fn proto(&self) -> &Arc<ProtoService> {
+        &self.proto
+    }
+
+    pub fn frame_store(&self) -> &Arc<StreamFrameStore> {
+        &self.frame_store
+    }
+
+    pub fn scripts(&self) -> &Arc<ScriptPool> {
+        &self.scripts
+    }
+
+    pub fn process_resolver(&self) -> &Arc<ProcessResolver> {
+        &self.process_resolver
+    }
+
+    pub fn control_addr(&self) -> Option<SocketAddr> {
+        self.control_api.as_ref().map(ControlApiHandle::listen_addr)
+    }
+
+    pub fn control_auth_token(&self) -> Option<&str> {
+        self.control_api.as_ref().map(ControlApiHandle::auth_token)
+    }
+
+    pub fn daemon_json_path(&self) -> Option<&std::path::Path> {
+        self.control_api
+            .as_ref()
+            .and_then(ControlApiHandle::daemon_json_path)
+    }
+
+    /// Smoothly rebinds the proxy listener between `127.0.0.1:<port>` and `0.0.0.0:<port>`
+    /// without resetting session storage, rules, CA, or frames.
+    pub async fn set_lan_access(&mut self, allow_lan: bool) -> Result<SocketAddr, OchError> {
+        let current = self.listen_addr();
+        let target_ip = if allow_lan {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let target_addr = SocketAddr::new(target_ip, current.port());
+        if target_addr == current {
+            self.allow_lan.store(allow_lan, Ordering::Release);
+            return Ok(current);
+        }
+
+        if let Some(old_proxy) = self.proxy.take() {
+            old_proxy.shutdown().await;
+        }
+
+        let new_proxy = ProxyServer::bind_with_phase2_extensions(
+            ProxyConfig {
+                listen_addr: target_addr,
+                strip_alt_svc: self.strip_alt_svc(),
+                ..ProxyConfig::default()
+            },
+            Arc::clone(&self.ca),
+            self.upstream.clone(),
+            self.interceptor.clone(),
+            self.storage.clone(),
+            self.enable_ai_inspector.then(|| Arc::clone(&self.ai_traces)),
+            Arc::clone(&self.replay_map),
+            ProxyExtensions {
+                process_resolver: Some(Arc::clone(&self.process_resolver)),
+                proto_service: Some(Arc::clone(&self.proto)),
+                frame_store: Some(Arc::clone(&self.frame_store)),
+            },
+        )
+        .await?;
+        let bound = new_proxy.listen_addr();
+        *self.listen_addr_shared.write() = bound;
+        self.allow_lan.store(allow_lan, Ordering::Release);
+        self.proxy = Some(new_proxy);
+        Ok(bound)
     }
 
     pub fn ca_cert_path(&self) -> &PathBuf {
@@ -441,7 +789,7 @@ impl OpenCharlesHost {
     /// Replays a captured flow through the live proxy listener with optional field overrides.
     pub async fn replay_flow(&self, params: ReplayFlowParams) -> Result<FlowSummary, OchError> {
         execute_replay_flow(
-            self.listen_addr,
+            self.listen_addr(),
             &self.ca,
             &self.storage,
             &self.replay_map,
@@ -454,6 +802,7 @@ impl OpenCharlesHost {
     pub fn clear_session(&self, clear_pinned: bool) -> usize {
         let cleared = self.storage.l1().clear();
         self.ai_traces.clear();
+        self.frame_store.clear();
         if clear_pinned {
             self.rules.pinning().clear();
         }
@@ -492,6 +841,7 @@ impl OpenCharlesHost {
         let handle =
             start_streamable_http(self.mcp_server.clone(), bind_addr, discovery_path).await?;
         let addr = handle.listen_addr();
+        *self.mcp_addr_shared.write() = Some(addr);
         self.mcp_http = Some(handle);
         Ok(addr)
     }
@@ -500,6 +850,7 @@ impl OpenCharlesHost {
         if let Some(handle) = self.mcp_http.take() {
             handle.shutdown().await;
         }
+        *self.mcp_addr_shared.write() = None;
     }
 
     pub fn current_viewport_frame(&self) -> Bytes {
@@ -527,8 +878,11 @@ impl OpenCharlesHost {
         self.frame_tx.subscribe()
     }
 
-    /// Stops MCP HTTP, proxy listener, 30 Hz viewport ticker, and flushes/checkpoints SQLite WAL.
+    /// Stops control API, MCP HTTP, proxy listener, 30 Hz viewport ticker, and flushes/checkpoints SQLite WAL.
     pub async fn shutdown(mut self) -> Result<(), OchError> {
+        if let Some(ctrl) = self.control_api.take() {
+            ctrl.shutdown().await;
+        }
         if let Some(mcp) = self.mcp_http.take() {
             mcp.shutdown().await;
         }
@@ -756,6 +1110,11 @@ mod tests {
                     duration_ms: 123.45,
                     mitm: true,
                     error: None,
+                    paused: false,
+                    row_flags_ext: och_core::ROW_FLAG_IS_AI,
+                    ai_model: Some("gpt-4o".to_string()),
+                    rule_badge: None,
+                    process_name: Some("node (48219)".to_string()),
                 },
                 FlowSummary {
                     id: FlowId(11),
@@ -773,13 +1132,18 @@ mod tests {
                     duration_ms: 1.25,
                     mitm: false,
                     error: Some("reset by peer".to_string()),
+                    paused: false,
+                    row_flags_ext: och_core::ROW_FLAG_IS_AI,
+                    ai_model: None,
+                    rule_badge: None,
+                    process_name: None,
                 },
             ],
         };
 
         let encoded = encode_viewport_frame(&snapshot);
         assert!(encoded.starts_with(b"OCHV"));
-        assert_eq!(encoded.len(), 52 + (4 + 14 + 4 + 5 + 2 + 8 + 8 + 8 + 1) + (8 + 1 + 1 + 2 + 2 + 4 + 5 + 4 + 4 + 4 + 14 + 4 + 20 + 1 + 4 + 17 + 8 + 8 + 8 + 8 + 1) + (8 + 1 + 1 + 2 + 2 + 4 + 5 + 4 + 3 + 4 + 14 + 4 + 10 + 1 + 8 + 8 + 8 + 8 + 1 + 4 + 13));
+        assert_eq!(encoded[5], crate::frame::OCHV_HEADER_FLAG_EXT_V1_1);
         let decoded = decode_viewport_frame(&encoded).expect("decode viewport frame");
         assert_eq!(decoded, snapshot);
     }

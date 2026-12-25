@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use och_core::{
-    FlowId, FlowLifecycleEvent, FlowState, FlowSummary, HostTreeNode, SortField, SortOrder,
-    ViewportQuery, ViewportSnapshot,
+    FlowId, FlowLifecycleEvent, FlowState, FlowSummary, HostTreeNode, ROW_FLAG_IS_GRPC,
+    ROW_FLAG_IS_WEBSOCKET, SortField, SortOrder, ViewportQuery, ViewportSnapshot,
+    is_grpc_or_connect_content_type,
 };
 use parking_lot::RwLock;
 
@@ -121,6 +122,13 @@ impl HotRingBuffer {
                     entry.status = Some(*status);
                     entry.content_type = content_type.clone();
                     entry.state = FlowState::Streaming;
+                    entry.paused = false;
+                    if *status == 101 {
+                        entry.row_flags_ext |= ROW_FLAG_IS_WEBSOCKET;
+                    }
+                    if is_grpc_or_connect_content_type(content_type.as_deref()) {
+                        entry.row_flags_ext |= ROW_FLAG_IS_GRPC;
+                    }
                 }
             }
             FlowLifecycleEvent::Completed {
@@ -139,6 +147,7 @@ impl HotRingBuffer {
                     entry.res_bytes = *res_bytes;
                     entry.duration_ms = timing.total_ms;
                     entry.state = FlowState::Completed;
+                    entry.paused = false;
                 }
             }
             FlowLifecycleEvent::TunnelClosed {
@@ -152,6 +161,7 @@ impl HotRingBuffer {
                     entry.res_bytes = *rx_bytes;
                     entry.duration_ms = *duration_ms;
                     entry.state = FlowState::Tunneled;
+                    entry.paused = false;
                 }
             }
             FlowLifecycleEvent::Failed {
@@ -163,6 +173,58 @@ impl HotRingBuffer {
                     entry.state = FlowState::Failed;
                     entry.error = Some(error.clone());
                     entry.duration_ms = *duration_ms;
+                    entry.paused = false;
+                }
+            }
+            FlowLifecycleEvent::ResponseTrailersRecorded { id, trailers } => {
+                if let Some(entry) = guard.entries.get_mut(id)
+                    && trailers
+                        .iter()
+                        .any(|h| h.name.eq_ignore_ascii_case("grpc-status"))
+                {
+                    entry.row_flags_ext |= ROW_FLAG_IS_GRPC;
+                }
+            }
+            FlowLifecycleEvent::BreakpointStateChanged { id, paused } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.paused = *paused;
+                }
+            }
+            FlowLifecycleEvent::MetadataAnnotated {
+                id,
+                add_flags,
+                ai_model,
+                rule_badge,
+                method,
+                scheme,
+                host,
+                port,
+                path,
+                ..
+            } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.row_flags_ext |= *add_flags;
+                    if let Some(m) = ai_model {
+                        entry.ai_model = Some(m.clone());
+                    }
+                    if let Some(b) = rule_badge {
+                        entry.rule_badge = Some(b.clone());
+                    }
+                    if let Some(m) = method {
+                        entry.method = m.clone();
+                    }
+                    if let Some(s) = scheme {
+                        entry.scheme = s.clone();
+                    }
+                    if let Some(h) = host {
+                        entry.host = h.clone();
+                    }
+                    if let Some(p) = port {
+                        entry.port = *p;
+                    }
+                    if let Some(p) = path {
+                        entry.path = p.clone();
+                    }
                 }
             }
         }

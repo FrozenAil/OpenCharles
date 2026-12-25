@@ -112,7 +112,7 @@ impl SqliteIndex {
                 "SELECT id, state, scheme, method, host, port, path, url, http_version,
                         status, content_type, req_bytes, res_bytes, started_at_ms, duration_ms,
                         mitm, error, request_headers, response_headers, request_body, response_body,
-                        request_preview, response_preview, timing, tls, process
+                        request_preview, response_preview, timing, tls, process, response_trailers_json
                  FROM flows WHERE id = ?1",
             )
             .map_err(sqlite_err)?;
@@ -129,7 +129,7 @@ impl SqliteIndex {
                 "SELECT id, state, scheme, method, host, port, path, url, http_version,
                         status, content_type, req_bytes, res_bytes, started_at_ms, duration_ms,
                         mitm, error, request_headers, response_headers, request_body, response_body,
-                        request_preview, response_preview, timing, tls, process
+                        request_preview, response_preview, timing, tls, process, response_trailers_json
                  FROM flows ORDER BY id ASC LIMIT ?1",
             )
             .map_err(sqlite_err)?;
@@ -224,7 +224,8 @@ fn init_schema(conn: &Connection) -> Result<(), OchError> {
             response_preview TEXT NOT NULL DEFAULT '',
             timing TEXT NOT NULL DEFAULT '{}',
             tls TEXT,
-            process TEXT
+            process TEXT,
+            response_trailers_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_flows_host ON flows(host);
         CREATE INDEX IF NOT EXISTS idx_flows_started ON flows(started_at_ms);
@@ -238,7 +239,32 @@ fn init_schema(conn: &Connection) -> Result<(), OchError> {
             response_preview
         );",
     )
-    .map_err(sqlite_err)
+    .map_err(sqlite_err)?;
+
+    // Idempotent migration for pre-Phase 2A databases missing response_trailers_json.
+    let mut has_trailers_col = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(flows)")
+            .map_err(sqlite_err)?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(sqlite_err)?;
+        for col in cols {
+            if col.map_err(sqlite_err)? == "response_trailers_json" {
+                has_trailers_col = true;
+                break;
+            }
+        }
+    }
+    if !has_trailers_col {
+        conn.execute(
+            "ALTER TABLE flows ADD COLUMN response_trailers_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(sqlite_err)?;
+    }
+    Ok(())
 }
 
 fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<WriteCmd>) {
@@ -519,6 +545,87 @@ fn apply_event_tx(
                 .map_err(sqlite_err)?;
             Ok(None)
         }
+        FlowLifecycleEvent::ResponseTrailersRecorded { id, trailers } => {
+            let trailers_json =
+                serde_json::to_string(trailers).unwrap_or_else(|_| "[]".to_string());
+            let mut stmt = tx
+                .prepare_cached("UPDATE flows SET response_trailers_json = ?1 WHERE id = ?2")
+                .map_err(sqlite_err)?;
+            stmt.execute(params![trailers_json, id.as_u64() as i64])
+                .map_err(sqlite_err)?;
+            Ok(Some(*id))
+        }
+        FlowLifecycleEvent::BreakpointStateChanged { id, paused } => {
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE flows SET state = CASE WHEN ?1 != 0 THEN 'paused' ELSE CASE WHEN state = 'paused' THEN 'pending' ELSE state END END WHERE id = ?2",
+                )
+                .map_err(sqlite_err)?;
+            stmt.execute(params![i64::from(*paused), id.as_u64() as i64])
+                .map_err(sqlite_err)?;
+            Ok(None)
+        }
+        FlowLifecycleEvent::MetadataAnnotated {
+            id,
+            method,
+            scheme,
+            host,
+            port,
+            path,
+            url,
+            request_headers,
+            ..
+        } => {
+            let mut changed_fts = false;
+            if let Some(m) = method {
+                tx.prepare_cached("UPDATE flows SET method = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![m, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+            }
+            if let Some(s) = scheme {
+                tx.prepare_cached("UPDATE flows SET scheme = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![s, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+            }
+            if let Some(h) = host {
+                tx.prepare_cached("UPDATE flows SET host = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![h, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+                changed_fts = true;
+            }
+            if let Some(p) = port {
+                tx.prepare_cached("UPDATE flows SET port = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![*p as i64, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+            }
+            if let Some(p) = path {
+                tx.prepare_cached("UPDATE flows SET path = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![p, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+                changed_fts = true;
+            }
+            if let Some(u) = url {
+                tx.prepare_cached("UPDATE flows SET url = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![u, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+                changed_fts = true;
+            }
+            if let Some(hdrs) = request_headers {
+                let hdrs_json = serde_json::to_string(hdrs).unwrap_or_else(|_| "[]".to_string());
+                tx.prepare_cached("UPDATE flows SET request_headers = ?1 WHERE id = ?2")
+                    .map_err(sqlite_err)?
+                    .execute(params![hdrs_json, id.as_u64() as i64])
+                    .map_err(sqlite_err)?;
+                changed_fts = true;
+            }
+            Ok(changed_fts.then_some(*id))
+        }
     }
 }
 
@@ -538,11 +645,12 @@ fn load_timing(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<TimingMetri
 fn refresh_fts_row(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<(), OchError> {
     let mut sel = tx
         .prepare_cached(
-            "SELECT url, host, path, request_headers, response_headers, request_preview, response_preview
+            "SELECT url, host, path, request_headers, response_headers, request_preview, response_preview, response_trailers_json
              FROM flows WHERE id = ?1",
         )
         .map_err(sqlite_err)?;
-    let row: Option<(String, String, String, String, String, String, String)> = sel
+    type FtsRow = (String, String, String, String, String, String, String, String);
+    let row: Option<FtsRow> = sel
         .query_row(params![id.as_u64() as i64], |r| {
             Ok((
                 r.get(0)?,
@@ -552,16 +660,19 @@ fn refresh_fts_row(tx: &rusqlite::Transaction<'_>, id: FlowId) -> Result<(), Och
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })
         .optional()
         .map_err(sqlite_err)?;
 
-    let Some((url, host, path, req_h_json, res_h_json, req_prev, res_prev)) = row else {
+    let Some((url, host, path, req_h_json, res_h_json, req_prev, res_prev, trailers_json)) = row else {
         return Ok(());
     };
     let req_h: Vec<HeaderPair> = serde_json::from_str(&req_h_json).unwrap_or_default();
-    let res_h: Vec<HeaderPair> = serde_json::from_str(&res_h_json).unwrap_or_default();
+    let mut res_h: Vec<HeaderPair> = serde_json::from_str(&res_h_json).unwrap_or_default();
+    let trailers: Vec<HeaderPair> = serde_json::from_str(&trailers_json).unwrap_or_default();
+    res_h.extend(trailers);
 
     let mut del = tx
         .prepare_cached("DELETE FROM flows_fts WHERE rowid = ?1")
@@ -616,11 +727,14 @@ fn row_to_flow_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<FlowDetail> {
     let timing_json: String = row.get(23)?;
     let tls_json: Option<String> = row.get(24)?;
     let proc_json: Option<String> = row.get(25)?;
+    let trailers_json: String = row.get(26)?;
 
     let request_headers: Vec<HeaderPair> =
         serde_json::from_str(&req_headers_json).unwrap_or_default();
     let response_headers: Vec<HeaderPair> =
         serde_json::from_str(&res_headers_json).unwrap_or_default();
+    let response_trailers: Vec<HeaderPair> =
+        serde_json::from_str(&trailers_json).unwrap_or_default();
     let request_body: Option<BlobHandle> =
         req_body_json.and_then(|s| serde_json::from_str(&s).ok());
     let response_body: Option<BlobHandle> =
@@ -628,6 +742,22 @@ fn row_to_flow_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<FlowDetail> {
     let timing: TimingMetrics = serde_json::from_str(&timing_json).unwrap_or_default();
     let tls: Option<TlsMetadata> = tls_json.and_then(|s| serde_json::from_str(&s).ok());
     let process: Option<ProcessInfo> = proc_json.and_then(|s| serde_json::from_str(&s).ok());
+    let paused = state_str == "paused";
+    let process_name = process.as_ref().map(ProcessInfo::display_label);
+    let mut row_flags_ext = 0u8;
+    if tls.as_ref().is_some_and(|t| t.pinned_bypass) {
+        row_flags_ext |= och_core::ROW_FLAG_PINNED_BYPASS;
+    }
+    if status == Some(101) {
+        row_flags_ext |= och_core::ROW_FLAG_IS_WEBSOCKET;
+    }
+    if och_core::is_grpc_or_connect_content_type(content_type.as_deref())
+        || response_trailers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("grpc-status"))
+    {
+        row_flags_ext |= och_core::ROW_FLAG_IS_GRPC;
+    }
 
     Ok(FlowDetail {
         summary: FlowSummary {
@@ -646,11 +776,17 @@ fn row_to_flow_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<FlowDetail> {
             duration_ms,
             mitm,
             error,
+            paused,
+            row_flags_ext,
+            ai_model: None,
+            rule_badge: None,
+            process_name,
         },
         url,
         http_version,
         request_headers,
         response_headers,
+        response_trailers,
         request_body,
         response_body,
         request_preview,

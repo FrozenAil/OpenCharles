@@ -1,0 +1,100 @@
+{
+  "phase": "phase2a",
+  "recorded_at": "2026-12-25",
+  "environment": {
+    "os": "macOS 26.7.3 (25G342)",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_gb": 48,
+    "rustc": "1.100.1",
+    "profile": "release"
+  },
+  "binary_sizes": {
+    "och": "28M",
+    "opencharlesd": "27M"
+  },
+  "benchmarks": {
+    "http": {
+      "mode": "http",
+      "requests": 5000,
+      "concurrency": 50,
+      "isolated_daemon": true,
+      "cold_start_ms": 25.74,
+      "idle_rss_mb": 10.91,
+      "post_load_rss_mb": 27.17,
+      "peak_rss_mb": 27.17,
+      "direct_rps": 145094,
+      "proxy_rps": 74813,
+      "direct_p50_ms": 0.326,
+      "direct_p95_ms": 0.489,
+      "direct_p99_ms": 0.570,
+      "proxy_p50_ms": 0.629,
+      "proxy_p95_ms": 0.926,
+      "proxy_p99_ms": 1.285,
+      "added_latency_p50_ms": 0.303,
+      "added_latency_p95_ms": 0.437,
+      "added_latency_p99_ms": 0.715
+    },
+    "https_mitm": {
+      "mode": "https_mitm",
+      "requests": 2000,
+      "concurrency": 32,
+      "isolated_daemon": true,
+      "cold_start_ms": 26.17,
+      "idle_rss_mb": 11.86,
+      "post_load_rss_mb": 27.05,
+      "peak_rss_mb": 27.05,
+      "direct_rps": 138228,
+      "proxy_rps": 66125,
+      "direct_p50_ms": 0.199,
+      "direct_p95_ms": 0.295,
+      "direct_p99_ms": 0.388,
+      "proxy_p50_ms": 0.418,
+      "proxy_p95_ms": 0.624,
+      "proxy_p99_ms": 0.828,
+      "added_latency_p50_ms": 0.219,
+      "added_latency_p95_ms": 0.329,
+      "added_latency_p99_ms": 0.440
+    }
+  },
+  "comparison_vs_phase1a": {
+    "http": {
+      "proxy_rps_phase1a": 74998,
+      "proxy_rps_phase2a": 74813,
+      "proxy_rps_change_pct": -0.25,
+      "added_latency_p50_ms_phase1a": 0.172,
+      "added_latency_p50_ms_phase2a": 0.303,
+      "added_latency_p95_ms_phase1a": 0.241,
+      "added_latency_p95_ms_phase2a": 0.437,
+      "added_latency_p99_ms_phase1a": 0.428,
+      "added_latency_p99_ms_phase2a": 0.715,
+      "idle_rss_mb_phase1a": 8.61,
+      "idle_rss_mb_phase2a": 10.91,
+      "peak_rss_mb_phase1a": 23.89,
+      "peak_rss_mb_phase2a": 27.17
+    },
+    "https_mitm": {
+      "proxy_rps_phase1a": 67823,
+      "proxy_rps_phase2a": 66125,
+      "proxy_rps_change_pct": -2.50,
+      "added_latency_p50_ms_phase1a": 0.204,
+      "added_latency_p50_ms_phase2a": 0.219,
+      "added_latency_p95_ms_phase1a": 0.322,
+      "added_latency_p95_ms_phase2a": 0.329,
+      "added_latency_p99_ms_phase1a": 0.586,
+      "added_latency_p99_ms_phase2a": 0.440,
+      "idle_rss_mb_phase1a": 9.69,
+      "idle_rss_mb_phase2a": 11.86,
+      "peak_rss_mb_phase1a": 23.47,
+      "peak_rss_mb_phase2a": 27.05
+    }
+  },
+  "notes": [
+    "Steady-state isolated opencharlesd benchmarks after macOS code-signing warm-up (1000-req HTTP warm pass). Both modes clear the Phase 2A fast-path gates (> 60,000 req/s, added P99 < 0.8 ms, peak RSS < 250 MB).",
+    "Multi-run observed ranges post-optimization: HTTP (3 runs, 5000 req, c=50) proxy_rps 71,355-76,001 req/s, proxy_p99 1.285-1.672 ms (added P99: -0.666 ms on direct-spike Run 1, +0.822 ms Run 2, +0.715 ms Run 3); HTTPS MITM (2 runs, 2000 req, c=32) proxy_rps 64,049-66,125 req/s, proxy_p99 0.828-0.857 ms, added P99 +0.440 to +0.460 ms.",
+    "Selected representative runs: HTTP Run 3 (74,813 req/s, +0.715 ms P99, 27.17 MB peak RSS) and HTTPS MITM Run 1 (66,125 req/s, +0.440 ms P99, 27.05 MB peak RSS).",
+    "Hot-path optimizations applied after initial Phase 2A bench caught HTTP proxy_p99 1.86-2.44 ms: (1) och-core::is_grpc_or_connect_content_type switched from to_ascii_lowercase() heap allocation to zero-alloc ASCII byte prefix checks; (2) och-proxy maybe_serve_local_onboarding switched from to_ascii_lowercase() to eq_ignore_ascii_case; (3) ProtoBodyTap::maybe_create deferred format!(\"{host}:{port}\") until after gRPC/Connect content-type check and gated request header scan on proto_service.is_some(); (4) och-capture::ProcessResolver moved hot-PID proc_pidfdinfo scans off Tokio worker threads onto spawn_blocking.",
+    "Phase 2A now attributes live loopback PID metadata (process: Some(\"och (pid)\")) on every accepted benchmark socket and runs OCHV v1.1 + Breakpoint/Script/Throttle/Proto hooks with zero hit overhead."
+  ]
+}

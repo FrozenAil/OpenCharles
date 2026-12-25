@@ -130,7 +130,10 @@ impl StorageEngine {
                 | FlowLifecycleEvent::ResponseHead { id, .. }
                 | FlowLifecycleEvent::Completed { id, .. }
                 | FlowLifecycleEvent::TunnelClosed { id, .. }
-                | FlowLifecycleEvent::Failed { id, .. } => {
+                | FlowLifecycleEvent::Failed { id, .. }
+                | FlowLifecycleEvent::ResponseTrailersRecorded { id, .. }
+                | FlowLifecycleEvent::BreakpointStateChanged { id, .. }
+                | FlowLifecycleEvent::MetadataAnnotated { id, .. } => {
                     if self.l1.get(*id).is_none() {
                         return Ok(());
                     }

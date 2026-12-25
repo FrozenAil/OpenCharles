@@ -5,8 +5,10 @@ pub mod viewport;
 pub use error::OchError;
 pub use flow::{
     BlobHandle, BodyPart, Direction, FlowDetail, FlowId, FlowIdGenerator, FlowLifecycleEvent,
-    FlowMeta, FlowState, FlowSummary, HeaderPair, InterceptDecision, ProcessInfo, TimingMetrics,
-    TlsMetadata, now_epoch_ms,
+    FlowMeta, FlowState, FlowSummary, HeaderPair, InterceptDecision, OCHV_STATE_PAUSED,
+    ProcessInfo, ROW_FLAG_HAS_RULE_HIT, ROW_FLAG_IS_AI, ROW_FLAG_IS_GRPC, ROW_FLAG_IS_THROTTLED,
+    ROW_FLAG_IS_WEBSOCKET, ROW_FLAG_MITM, ROW_FLAG_PINNED_BYPASS, TimingMetrics, TlsMetadata,
+    is_grpc_or_connect_content_type, now_epoch_ms,
 };
 pub use viewport::{
     HostTreeNode, SortField, SortOrder, ViewportQuery, ViewportSnapshot, is_ai_endpoint_hint,

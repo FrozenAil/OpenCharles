@@ -4,7 +4,8 @@ use och_ai::{
     AiProviderKind, AiTraceRecord, AiTraceStore, NormalizedPrompt, SseLlmReassembler,
     detect_ai_traffic, might_be_ai_candidate, parse_normalized_prompt,
 };
-use och_core::{FlowId, FlowMeta, HeaderPair};
+use och_core::{FlowId, FlowLifecycleEvent, FlowMeta, HeaderPair, ROW_FLAG_IS_AI};
+use och_storage::StorageSink;
 
 use crate::body::BodySideTap;
 
@@ -16,11 +17,14 @@ pub struct AiResponseTap {
     prompt: Option<NormalizedPrompt>,
     assembler: Option<SseLlmReassembler>,
     store: Arc<AiTraceStore>,
+    storage: Option<Arc<dyn StorageSink>>,
 }
 
 impl AiResponseTap {
+    #[allow(clippy::too_many_arguments)]
     pub fn maybe_create(
         store: Option<&Arc<AiTraceStore>>,
+        storage: Option<&Arc<dyn StorageSink>>,
         meta: &FlowMeta,
         req_headers: &[HeaderPair],
         req_body_sample: Option<&[u8]>,
@@ -40,6 +44,23 @@ impl AiResponseTap {
             detected_hint.or_else(|| detect_ai_traffic(meta, req_headers, req_body_sample, res_content_type))?;
         let prompt = req_body_sample
             .and_then(|bytes| parse_normalized_prompt(provider, &meta.path, bytes));
+        if let Some(sink) = storage
+            && let Some(model) = prompt.as_ref().and_then(|p| p.model.clone())
+        {
+            let _ = sink.record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+                id: meta.id,
+                add_flags: ROW_FLAG_IS_AI,
+                ai_model: Some(model),
+                rule_badge: None,
+                method: None,
+                scheme: None,
+                host: None,
+                port: None,
+                path: None,
+                url: None,
+                request_headers: None,
+            });
+        }
         let assembler = SseLlmReassembler::new(
             provider,
             meta.started_at_ms,
@@ -52,6 +73,7 @@ impl AiResponseTap {
             prompt,
             assembler: Some(assembler),
             store: Arc::clone(store),
+            storage: storage.map(Arc::clone),
         }))
     }
 
@@ -65,6 +87,23 @@ impl AiResponseTap {
         };
         let pricing = self.store.pricing();
         let reassembled = assembler.finish(end_ms, &pricing);
+        if let Some(sink) = self.storage.as_ref()
+            && let Some(model) = reassembled.model.clone()
+        {
+            let _ = sink.record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+                id: self.flow_id,
+                add_flags: ROW_FLAG_IS_AI,
+                ai_model: Some(model),
+                rule_badge: None,
+                method: None,
+                scheme: None,
+                host: None,
+                port: None,
+                path: None,
+                url: None,
+                request_headers: None,
+            });
+        }
         self.store.upsert(AiTraceRecord {
             flow_id: self.flow_id,
             provider: reassembled.provider,

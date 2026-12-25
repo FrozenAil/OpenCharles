@@ -305,7 +305,7 @@ async fn e2e_mcp_12_tools_redaction_ai_trace_diff_map_local_and_replay() {
     .await;
     assert!(notif_st == 200 || notif_st == 202, "notif status={notif_st}");
 
-    // 4. Verify all 12 tools registered.
+    // 4. Verify all 14 tools registered.
     let (list_st, _, list_body) = mcp_post(
         mcp_addr,
         Some(&sid),
@@ -325,7 +325,7 @@ async fn e2e_mcp_12_tools_redaction_ai_trace_diff_map_local_and_replay() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(tool_names.len(), 12, "expected 12 MCP tools, got: {tool_names:?}");
+    assert_eq!(tool_names.len(), 14, "expected 14 MCP tools, got: {tool_names:?}");
     for expected in [
         "proxy_status",
         "list_flows",
@@ -339,6 +339,8 @@ async fn e2e_mcp_12_tools_redaction_ai_trace_diff_map_local_and_replay() {
         "delete_rule",
         "replay_flow",
         "clear_session",
+        "manage_breakpoints",
+        "configure_proto",
     ] {
         assert!(tool_names.contains(&expected.to_string()), "missing tool {expected}");
     }

@@ -4,7 +4,10 @@ pub mod jsonpath;
 pub mod tools;
 pub mod transport;
 
-pub use bridge::{McpHostBridge, NullMcpHostBridge, ReplayFlowParams, ReplayHeaderOverride};
+pub use bridge::{
+    ManageBreakpointsBridgeParams, McpHostBridge, NullMcpHostBridge, ReplayFlowParams,
+    ReplayHeaderOverride,
+};
 pub use discovery::{
     McpDiscoveryInfo, default_user_discovery_path, remove_discovery_file, write_discovery_file,
 };
@@ -118,7 +121,7 @@ mod tests {
         let list_resp_line = lines.next_line().await.unwrap().expect("tools/list response");
         let list_resp: serde_json::Value = serde_json::from_str(&list_resp_line).unwrap();
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 12, "expected 12 MCP tools over stdio transport");
+        assert_eq!(tools.len(), 14, "expected 14 MCP tools over stdio transport");
 
         drop(lines);
         drop(writer);

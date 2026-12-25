@@ -1,5 +1,6 @@
 pub mod env_injector;
 pub mod macos_proxy;
+pub mod pid;
 pub mod system_proxy;
 pub mod watchdog;
 
@@ -9,6 +10,7 @@ pub use macos_proxy::{
     SystemProxySnapshot, build_macos_restore_commands, build_macos_set_proxy_commands,
     parse_networksetup_proxy_output, parse_networksetup_services,
 };
+pub use pid::ProcessResolver;
 pub use system_proxy::{DryRunSystemProxy, MacOsSystemProxy, SystemProxyController};
 pub use watchdog::{
     WATCHDOG_READY_LINE, WatchdogGuard, WatchdogMode, WatchdogRollbackReport, run_watchdog_cli,

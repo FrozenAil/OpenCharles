@@ -9,6 +9,8 @@ members = [
     "crates/och-rules",
     "crates/och-ai",
     "crates/och-capture",
+    "crates/och-proto",
+    "crates/och-script",
     "crates/och-mcp",
     "crates/och-proxy",
     "crates/och-host",
@@ -31,6 +33,8 @@ och-storage = { path = "crates/och-storage" }
 och-rules = { path = "crates/och-rules" }
 och-ai = { path = "crates/och-ai" }
 och-capture = { path = "crates/och-capture" }
+och-proto = { path = "crates/och-proto" }
+och-script = { path = "crates/och-script" }
 och-mcp = { path = "crates/och-mcp" }
 och-proxy = { path = "crates/och-proxy" }
 och-host = { path = "crates/och-host" }
@@ -101,3 +105,17 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 libc = "0.2"
 tempfile = "3"
+prost = "0.14"
+prost-types = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+protox = { version = "0.10", default-features = false }
+flate2 = "1.1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["stream", "handshake"] }
+rquickjs = { version = "0.15", default-features = false, features = [
+    "std",
+    "array-buffer",
+    "bytes",
+    "classes",
+    "properties",
+    "rust-alloc",
+] }

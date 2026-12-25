@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
 use base64::Engine as _;
@@ -13,12 +15,15 @@ use parking_lot::Mutex;
 use crate::charles_xml::{CharlesImportReport, import_charles_xml};
 use crate::matcher::{CompiledMatcher, RequestMatchInput, normalize_host};
 use crate::model::{
-    MapLocalRule, MapRemoteRule, RewriteActionKind, RewritePhase, RewriteRule, RuleEntry,
-    RuleSetConfig, RuleToolKind, TextMatch,
+    BreakpointRule, BreakpointTimeoutAction, MapLocalRule, MapRemoteRule, RewriteActionKind,
+    RewritePhase, RewriteRule, RuleEntry, RuleSetConfig, RuleToolKind, ScriptRule, TextMatch,
 };
 use crate::regex_router::CompiledRegex;
 use crate::ssl::{CompiledLocation, PinnedHostInfo, PinningTracker, SslDecision, SslProxyingConfig};
+use crate::throttle::CompiledThrottleHandle;
 use serde::{Deserialize, Serialize};
+
+static COMPILED_RULESET_REV: AtomicU64 = AtomicU64::new(1);
 
 /// Diagnostic outcome of evaluating a sample HTTP request against the active ruleset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,23 +152,70 @@ struct CompiledRewrite {
     actions: Vec<CompiledRewriteAction>,
 }
 
+struct CompiledBreakpoint {
+    raw: BreakpointRule,
+    matcher: CompiledMatcher,
+}
+
+struct CompiledThrottleRule {
+    hosts: Vec<CompiledLocation>,
+    handle: Arc<CompiledThrottleHandle>,
+}
+
+struct CompiledScript {
+    raw: ScriptRule,
+    matcher: CompiledMatcher,
+}
+
+/// Resolved breakpoint hit policy including effective timeout and fallback action.
+#[derive(Debug, Clone)]
+pub struct MatchedBreakpoint {
+    pub rule_id: String,
+    pub rule_name: String,
+    pub timeout_secs: u32,
+    pub on_timeout: BreakpointTimeoutAction,
+}
+
 /// Immutable compiled ruleset swapped atomically for lock-free hot-path evaluation.
 pub struct CompiledRuleSet {
+    pub revision: u64,
     pub ssl_enabled: bool,
     ssl_include: Vec<CompiledLocation>,
     ssl_exclude: Vec<CompiledLocation>,
     map_local: Vec<CompiledMapLocal>,
     map_remote: Vec<CompiledMapRemote>,
     rewrite: Vec<CompiledRewrite>,
+    breakpoints: Vec<CompiledBreakpoint>,
+    breakpoint_default_timeout_secs: u32,
+    breakpoint_default_timeout_action: BreakpointTimeoutAction,
+    throttle_only_selected: bool,
+    throttle_selected_hosts: Vec<CompiledLocation>,
+    throttle_default: Option<Arc<CompiledThrottleHandle>>,
+    throttle_rules: Vec<CompiledThrottleRule>,
+    scripts: Vec<CompiledScript>,
     pub has_any_request_rules: bool,
     pub has_any_response_rules: bool,
     pub has_request_body_rewrites: bool,
     pub has_response_body_rewrites: bool,
+    pub has_request_breakpoints: bool,
+    pub has_response_breakpoints: bool,
+    pub has_request_scripts: bool,
+    pub has_response_scripts: bool,
+    pub has_request_script_bodies: bool,
+    pub has_response_script_bodies: bool,
+    pub has_throttle: bool,
     pub active_rule_count: usize,
 }
 
 impl CompiledRuleSet {
     pub fn compile(cfg: &RuleSetConfig) -> Result<Self, OchError> {
+        Self::compile_reusing_buckets(cfg, None)
+    }
+
+    fn compile_reusing_buckets(
+        cfg: &RuleSetConfig,
+        prev: Option<&CompiledRuleSet>,
+    ) -> Result<Self, OchError> {
         let mut ssl_include = Vec::with_capacity(cfg.ssl_proxying.include.len());
         for loc in &cfg.ssl_proxying.include {
             ssl_include.push(CompiledLocation::compile(loc)?);
@@ -317,28 +369,262 @@ impl CompiledRuleSet {
             }
         }
 
-        let has_any_request_rules =
-            !map_local.is_empty() || !map_remote.is_empty() || has_req_rewrite;
-        let has_any_response_rules = has_res_rewrite;
+        let mut breakpoints = Vec::new();
+        let mut has_request_breakpoints = false;
+        let mut has_response_breakpoints = false;
+        if cfg.breakpoints_enabled {
+            for bp in &cfg.breakpoints {
+                if !bp.enabled || (!bp.intercept_request && !bp.intercept_response) {
+                    continue;
+                }
+                if bp.intercept_request {
+                    has_request_breakpoints = true;
+                }
+                if bp.intercept_response {
+                    has_response_breakpoints = true;
+                }
+                breakpoints.push(CompiledBreakpoint {
+                    matcher: CompiledMatcher::compile(&bp.matcher)?,
+                    raw: bp.clone(),
+                });
+            }
+        }
+
+        let mut prev_handles: HashMap<&str, &Arc<CompiledThrottleHandle>> = HashMap::new();
+        if let Some(prev_rs) = prev {
+            if let Some(ref d) = prev_rs.throttle_default {
+                prev_handles.insert(d.id.as_str(), d);
+            }
+            for tr in &prev_rs.throttle_rules {
+                prev_handles.insert(tr.handle.id.as_str(), &tr.handle);
+            }
+        }
+
+        let mut throttle_selected_hosts = Vec::new();
+        let mut throttle_default = None;
+        let mut throttle_rules = Vec::new();
+        let mut has_throttle = false;
+        if cfg.throttle.enabled {
+            for loc in &cfg.throttle.selected_hosts {
+                throttle_selected_hosts.push(CompiledLocation::compile(loc)?);
+            }
+            for rule in &cfg.throttle.rules {
+                if !rule.enabled || rule.hosts.is_empty() {
+                    continue;
+                }
+                let mut hosts = Vec::with_capacity(rule.hosts.len());
+                for loc in &rule.hosts {
+                    hosts.push(CompiledLocation::compile(loc)?);
+                }
+                let prev_h = prev_handles.get(rule.id.as_str()).copied();
+                let handle = Arc::new(CompiledThrottleHandle::new(
+                    rule.id.clone(),
+                    &rule.profile,
+                    prev_h.and_then(|h| h.downlink.clone()),
+                    prev_h.and_then(|h| h.uplink.clone()),
+                ));
+                throttle_rules.push(CompiledThrottleRule { hosts, handle });
+            }
+            let prev_def = prev_handles.get("__default__").copied();
+            let def_handle = Arc::new(CompiledThrottleHandle::new(
+                "__default__".to_string(),
+                &cfg.throttle.default_profile,
+                prev_def.and_then(|h| h.downlink.clone()),
+                prev_def.and_then(|h| h.uplink.clone()),
+            ));
+            let default_is_active = !cfg.throttle.only_selected_hosts
+                || !throttle_selected_hosts.is_empty();
+            if default_is_active
+                && (def_handle.downlink.is_some()
+                    || def_handle.uplink.is_some()
+                    || def_handle.latency_ms > 0
+                    || def_handle.jitter_ms > 0)
+            {
+                throttle_default = Some(def_handle);
+            }
+            has_throttle = !throttle_rules.is_empty() || throttle_default.is_some();
+        }
+
+        let mut scripts = Vec::new();
+        let mut has_request_scripts = false;
+        let mut has_response_scripts = false;
+        let mut has_request_script_bodies = false;
+        let mut has_response_script_bodies = false;
+        if cfg.scripts_enabled {
+            for sc in &cfg.scripts {
+                if !sc.enabled || sc.code.trim().is_empty() {
+                    continue;
+                }
+                let matcher = CompiledMatcher::compile(&sc.matcher)?;
+                if matches!(sc.phase, RewritePhase::Request | RewritePhase::Both) {
+                    has_request_scripts = true;
+                    if sc.include_body || matcher.requires_body() {
+                        has_request_script_bodies = true;
+                    }
+                }
+                if matches!(sc.phase, RewritePhase::Response | RewritePhase::Both) {
+                    has_response_scripts = true;
+                    if sc.include_body || matcher.requires_body() {
+                        has_response_script_bodies = true;
+                    }
+                }
+                scripts.push(CompiledScript {
+                    raw: sc.clone(),
+                    matcher,
+                });
+            }
+        }
+
+        let has_any_request_rules = !map_local.is_empty()
+            || !map_remote.is_empty()
+            || has_req_rewrite
+            || has_request_breakpoints
+            || has_request_scripts;
+        let has_any_response_rules =
+            has_res_rewrite || has_response_breakpoints || has_response_scripts;
         let active_rule_count = ssl_include.len()
             + ssl_exclude.len()
             + map_local.len()
             + map_remote.len()
-            + rewrite.len();
+            + rewrite.len()
+            + breakpoints.len()
+            + throttle_rules.len()
+            + usize::from(throttle_default.is_some())
+            + scripts.len();
 
         Ok(Self {
+            revision: COMPILED_RULESET_REV.fetch_add(1, Ordering::Relaxed),
             ssl_enabled: cfg.ssl_proxying.enabled,
             ssl_include,
             ssl_exclude,
             map_local,
             map_remote,
             rewrite,
+            breakpoints,
+            breakpoint_default_timeout_secs: cfg.breakpoint_default_timeout_secs.clamp(5, 300),
+            breakpoint_default_timeout_action: cfg.breakpoint_default_timeout_action,
+            throttle_only_selected: cfg.throttle.only_selected_hosts,
+            throttle_selected_hosts,
+            throttle_default,
+            throttle_rules,
+            scripts,
             has_any_request_rules,
             has_any_response_rules,
             has_request_body_rewrites,
             has_response_body_rewrites,
+            has_request_breakpoints,
+            has_response_breakpoints,
+            has_request_scripts,
+            has_response_scripts,
+            has_request_script_bodies,
+            has_response_script_bodies,
+            has_throttle,
             active_rule_count,
         })
+    }
+
+    /// Wait-free throttle lookup returning `None` immediately when disabled or host is unmatched.
+    #[inline]
+    pub fn resolve_throttle(&self, host: &str, port: u16) -> Option<Arc<CompiledThrottleHandle>> {
+        if !self.has_throttle {
+            return None;
+        }
+        let host_norm = normalize_host(host);
+        for rule in &self.throttle_rules {
+            if rule.hosts.iter().any(|l| l.matches(&host_norm, port)) {
+                return Some(Arc::clone(&rule.handle));
+            }
+        }
+        if let Some(ref def) = self.throttle_default
+            && (!self.throttle_only_selected
+                || self
+                    .throttle_selected_hosts
+                    .iter()
+                    .any(|l| l.matches(&host_norm, port)))
+        {
+            return Some(Arc::clone(def));
+        }
+        None
+    }
+
+    /// Matches the first active request-phase breakpoint rule, if any.
+    pub fn match_request_breakpoint(&self, input: &RequestMatchInput<'_>) -> Option<MatchedBreakpoint> {
+        if !self.has_request_breakpoints {
+            return None;
+        }
+        for bp in &self.breakpoints {
+            if bp.raw.intercept_request && bp.matcher.matches(input) {
+                return Some(MatchedBreakpoint {
+                    rule_id: bp.raw.id.clone(),
+                    rule_name: bp.raw.name.clone(),
+                    timeout_secs: bp
+                        .raw
+                        .timeout_secs
+                        .unwrap_or(self.breakpoint_default_timeout_secs)
+                        .clamp(5, 300),
+                    on_timeout: bp
+                        .raw
+                        .on_timeout
+                        .unwrap_or(self.breakpoint_default_timeout_action),
+                });
+            }
+        }
+        None
+    }
+
+    /// Matches the first active response-phase breakpoint rule, if any.
+    pub fn match_response_breakpoint(&self, input: &RequestMatchInput<'_>) -> Option<MatchedBreakpoint> {
+        if !self.has_response_breakpoints {
+            return None;
+        }
+        for bp in &self.breakpoints {
+            if bp.raw.intercept_response && bp.matcher.matches(input) {
+                return Some(MatchedBreakpoint {
+                    rule_id: bp.raw.id.clone(),
+                    rule_name: bp.raw.name.clone(),
+                    timeout_secs: bp
+                        .raw
+                        .timeout_secs
+                        .unwrap_or(self.breakpoint_default_timeout_secs)
+                        .clamp(5, 300),
+                    on_timeout: bp
+                        .raw
+                        .on_timeout
+                        .unwrap_or(self.breakpoint_default_timeout_action),
+                });
+            }
+        }
+        None
+    }
+
+    /// Returns all enabled script rules whose matcher hits the request.
+    pub fn matching_request_scripts(&self, input: &RequestMatchInput<'_>) -> Vec<ScriptRule> {
+        if !self.has_request_scripts {
+            return Vec::new();
+        }
+        self.scripts
+            .iter()
+            .filter(|s| {
+                matches!(s.raw.phase, RewritePhase::Request | RewritePhase::Both)
+                    && s.matcher.matches(input)
+            })
+            .map(|s| s.raw.clone())
+            .collect()
+    }
+
+    /// Returns all enabled script rules whose matcher hits the response.
+    pub fn matching_response_scripts(&self, input: &RequestMatchInput<'_>) -> Vec<ScriptRule> {
+        if !self.has_response_scripts {
+            return Vec::new();
+        }
+        self.scripts
+            .iter()
+            .filter(|s| {
+                matches!(s.raw.phase, RewritePhase::Response | RewritePhase::Both)
+                    && s.matcher.matches(input)
+            })
+            .map(|s| s.raw.clone())
+            .collect()
     }
 
     pub fn decide_ssl(&self, host: &str, port: u16, pinning: &PinningTracker) -> SslDecision {
@@ -747,7 +1033,8 @@ impl RuleEngine {
     }
 
     pub fn replace_config(&self, new_cfg: RuleSetConfig) -> Result<(), OchError> {
-        let compiled = CompiledRuleSet::compile(&new_cfg)?;
+        let prev = self.compiled.load();
+        let compiled = CompiledRuleSet::compile_reusing_buckets(&new_cfg, Some(&prev))?;
         *self.config.lock() = new_cfg;
         self.compiled.store(Arc::new(compiled));
         Ok(())
@@ -810,8 +1097,49 @@ impl RuleEngine {
                 }
                 id
             }
+            RuleEntry::Breakpoint(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.breakpoints_enabled = true;
+                }
+                if let Some(pos) = cfg.breakpoints.iter().position(|r| r.id == id) {
+                    cfg.breakpoints[pos] = rule;
+                } else {
+                    cfg.breakpoints.push(rule);
+                }
+                id
+            }
+            RuleEntry::Throttle(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.throttle.enabled = true;
+                }
+                if let Some(pos) = cfg.throttle.rules.iter().position(|r| r.id == id) {
+                    cfg.throttle.rules[pos] = rule;
+                } else {
+                    cfg.throttle.rules.push(rule);
+                }
+                id
+            }
+            RuleEntry::ThrottleSettings(throttle_cfg) => {
+                cfg.throttle = throttle_cfg;
+                "__throttle_settings__".to_string()
+            }
+            RuleEntry::Script(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.scripts_enabled = true;
+                }
+                if let Some(pos) = cfg.scripts.iter().position(|r| r.id == id) {
+                    cfg.scripts[pos] = rule;
+                } else {
+                    cfg.scripts.push(rule);
+                }
+                id
+            }
         };
-        let compiled = CompiledRuleSet::compile(&cfg)?;
+        let prev = self.compiled.load();
+        let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
         *self.config.lock() = cfg;
         self.compiled.store(Arc::new(compiled));
         Ok(id)
@@ -861,8 +1189,21 @@ impl RuleEngine {
         cfg.rewrite.retain(|r| r.id != rule_id);
         removed |= cfg.rewrite.len() != rw_before;
 
+        let bp_before = cfg.breakpoints.len();
+        cfg.breakpoints.retain(|r| r.id != rule_id);
+        removed |= cfg.breakpoints.len() != bp_before;
+
+        let th_before = cfg.throttle.rules.len();
+        cfg.throttle.rules.retain(|r| r.id != rule_id);
+        removed |= cfg.throttle.rules.len() != th_before;
+
+        let sc_before = cfg.scripts.len();
+        cfg.scripts.retain(|r| r.id != rule_id);
+        removed |= cfg.scripts.len() != sc_before;
+
         if removed {
-            let compiled = CompiledRuleSet::compile(&cfg)?;
+            let prev = self.compiled.load();
+            let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
             *self.config.lock() = cfg;
             self.compiled.store(Arc::new(compiled));
         }
@@ -896,7 +1237,23 @@ impl RuleEngine {
         cfg.map_local.extend(imported.map_local);
         cfg.map_remote.extend(imported.map_remote);
         cfg.rewrite.extend(imported.rewrite);
-        let compiled = CompiledRuleSet::compile(&cfg)?;
+        if imported.breakpoints_enabled {
+            cfg.breakpoints_enabled = true;
+        }
+        cfg.breakpoints.extend(imported.breakpoints);
+        if imported.throttle.enabled {
+            cfg.throttle.enabled = true;
+            cfg.throttle.default_profile = imported.throttle.default_profile;
+        }
+        if imported.throttle.only_selected_hosts {
+            cfg.throttle.only_selected_hosts = true;
+        }
+        cfg.throttle
+            .selected_hosts
+            .extend(imported.throttle.selected_hosts);
+        cfg.throttle.rules.extend(imported.throttle.rules);
+        let prev = self.compiled.load();
+        let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
         *self.config.lock() = cfg;
         self.compiled.store(Arc::new(compiled));
         Ok(report)
@@ -912,8 +1269,12 @@ impl RuleEngine {
             RuleToolKind::MapLocal => cfg.map_local_enabled = enabled,
             RuleToolKind::MapRemote => cfg.map_remote_enabled = enabled,
             RuleToolKind::Rewrite => cfg.rewrite_enabled = enabled,
+            RuleToolKind::Breakpoints => cfg.breakpoints_enabled = enabled,
+            RuleToolKind::Throttle => cfg.throttle.enabled = enabled,
+            RuleToolKind::Scripts => cfg.scripts_enabled = enabled,
         }
-        let compiled = CompiledRuleSet::compile(&cfg)?;
+        let prev = self.compiled.load();
+        let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
         *self.config.lock() = cfg;
         self.compiled.store(Arc::new(compiled));
         Ok(())
@@ -925,8 +1286,12 @@ impl RuleEngine {
             RuleToolKind::MapLocal => reorder_by_id(&mut cfg.map_local, ordered_ids, |r| &r.id),
             RuleToolKind::MapRemote => reorder_by_id(&mut cfg.map_remote, ordered_ids, |r| &r.id),
             RuleToolKind::Rewrite => reorder_by_id(&mut cfg.rewrite, ordered_ids, |r| &r.id),
+            RuleToolKind::Breakpoints => reorder_by_id(&mut cfg.breakpoints, ordered_ids, |r| &r.id),
+            RuleToolKind::Throttle => reorder_by_id(&mut cfg.throttle.rules, ordered_ids, |r| &r.id),
+            RuleToolKind::Scripts => reorder_by_id(&mut cfg.scripts, ordered_ids, |r| &r.id),
         }
-        let compiled = CompiledRuleSet::compile(&cfg)?;
+        let prev = self.compiled.load();
+        let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
         *self.config.lock() = cfg;
         self.compiled.store(Arc::new(compiled));
         Ok(())

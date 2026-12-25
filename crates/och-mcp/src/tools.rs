@@ -1,7 +1,14 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64_STD;
 use och_ai::{AiProviderKind, AiTraceFilter, AiTraceStore, diff_prompts};
-use och_core::{BodyPart, FlowId};
+use och_core::{BodyPart, FlowId, is_grpc_or_connect_content_type};
+use och_proto::{
+    GrpcFrameDecoder, ProtoService, StreamFrameStore, decode_connect_stream,
+    extract_grpc_status_summary,
+};
 use och_redact::Redactor;
 use och_rules::{CompiledRegex, LocationPattern, RuleEngine, RuleEntry};
 use och_storage::StorageEngine;
@@ -13,7 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bridge::{McpHostBridge, ReplayFlowParams};
+use crate::bridge::{ManageBreakpointsBridgeParams, McpHostBridge, ReplayFlowParams};
 use crate::jsonpath::extract_json_path;
 
 const DEFAULT_READ_LIMIT: usize = 16 * 1024;
@@ -34,6 +41,11 @@ pub struct ListFlowsParams {
     pub status_max: Option<u16>,
     #[serde(default)]
     pub ai_only: bool,
+    #[serde(default)]
+    pub process: Option<String>,
+    /// Optional protocol filter: `"http"`, `"grpc"`, `"connect"`, `"websocket"`, or `"ai"`.
+    #[serde(default)]
+    pub protocol: Option<String>,
     #[serde(default)]
     pub keyword: Option<String>,
     #[serde(default)]
@@ -56,10 +68,27 @@ pub struct ReadFlowBodyParams {
     pub offset: Option<u64>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Decode mode: `"auto"`, `"raw"`, `"grpc_frames"`, or `"ws_frames"`.
+    #[serde(default)]
+    pub decode_mode: Option<String>,
+    #[serde(default)]
+    pub frame_offset: Option<usize>,
+    #[serde(default)]
+    pub frame_limit: Option<usize>,
     #[serde(default)]
     pub json_path: Option<String>,
     #[serde(default)]
     pub regex: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConfigureProtoParams {
+    /// Action: `"status"`, `"set_roots"`, or `"reload"`.
+    pub action: String,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 fn default_part_response() -> String {
@@ -112,15 +141,18 @@ pub struct ClearSessionParams {
     pub clear_pinned: bool,
 }
 
-/// High-signal-to-noise native MCP server exposing exactly 12 orthogonal debugging tools.
+/// High-signal-to-noise native MCP server exposing exactly 14 orthogonal debugging tools.
 ///
-/// Every header, cookie, query secret, URL, preview, prompt snippet, and body slice emitted by
-/// this server passes unconditionally through [`Redactor`] (`redacted: true`).
+/// Every header, cookie, query secret, URL, preview, prompt snippet, decoded gRPC/WS frame,
+/// pending breakpoint, and body slice emitted by this server passes unconditionally through
+/// [`Redactor`] (`redacted: true`).
 #[derive(Clone)]
 pub struct OpenCharlesMcpServer {
     storage: Arc<StorageEngine>,
     rules: Arc<RuleEngine>,
     ai_traces: Arc<AiTraceStore>,
+    proto: Arc<ProtoService>,
+    frame_store: Option<Arc<StreamFrameStore>>,
     bridge: Arc<dyn McpHostBridge>,
     redactor: Redactor,
     tool_router: ToolRouter<Self>,
@@ -137,10 +169,22 @@ impl OpenCharlesMcpServer {
             storage,
             rules,
             ai_traces,
+            proto: Arc::new(ProtoService::default()),
+            frame_store: None,
             bridge,
             redactor: Redactor::new(),
             tool_router: Self::tool_router(),
         }
+    }
+
+    pub fn with_proto(
+        mut self,
+        proto: Arc<ProtoService>,
+        frame_store: Option<Arc<StreamFrameStore>>,
+    ) -> Self {
+        self.proto = proto;
+        self.frame_store = frame_store;
+        self
     }
 
     fn json_ok(&self, value: &impl Serialize) -> Result<CallToolResult, ErrorData> {
@@ -152,7 +196,8 @@ impl OpenCharlesMcpServer {
     fn redact_summary(&self, s: &och_core::FlowSummary) -> Value {
         json!({
             "id": s.id.as_u64(),
-            "state": s.state,
+            "state": s.effective_state_name(),
+            "paused": s.paused,
             "scheme": s.scheme,
             "method": s.method,
             "host": s.host,
@@ -165,6 +210,10 @@ impl OpenCharlesMcpServer {
             "duration_ms": (s.duration_ms * 100.0).round() / 100.0,
             "mitm": s.mitm,
             "is_ai": self.ai_traces.contains(s.id),
+            "is_grpc": (s.computed_row_flags() & och_core::ROW_FLAG_IS_GRPC) != 0,
+            "is_websocket": (s.computed_row_flags() & och_core::ROW_FLAG_IS_WEBSOCKET) != 0,
+            "is_throttled": (s.computed_row_flags() & och_core::ROW_FLAG_IS_THROTTLED) != 0,
+            "process": s.process_name,
             "error": s.error.as_deref().map(|e| self.redactor.redact_text(e)),
         })
     }
@@ -225,6 +274,10 @@ impl OpenCharlesMcpServer {
             "ssl_domain_rules": ssl_domains,
             "pinned_bypass_hosts": self.rules.list_pinned_hosts().len(),
             "active_rules": self.rules.active_rule_count(),
+            "pending_breakpoints": self.bridge.pending_breakpoint_count(),
+            "throttle_enabled": cfg.throttle.enabled,
+            "proto_files_loaded": self.proto.registry().loaded_file_count(),
+            "allow_lan": self.bridge.allow_lan(),
         });
         self.json_ok(&payload)
     }
@@ -267,6 +320,39 @@ impl OpenCharlesMcpServer {
             }
             if p.ai_only && !self.ai_traces.contains(s.id) {
                 continue;
+            }
+            if let Some(ref proc_filter) = p.process {
+                let pf = proc_filter.trim().to_ascii_lowercase();
+                if !pf.is_empty()
+                    && !s
+                        .process_name
+                        .as_deref()
+                        .is_some_and(|pn| pn.to_ascii_lowercase().contains(&pf))
+                {
+                    continue;
+                }
+            }
+            if let Some(ref proto_filter) = p.protocol {
+                let pf = proto_filter.trim().to_ascii_lowercase();
+                let flags = s.computed_row_flags();
+                let ok = match pf.as_str() {
+                    "" | "all" => true,
+                    "ai" => self.ai_traces.contains(s.id),
+                    "grpc" => (flags & och_core::ROW_FLAG_IS_GRPC) != 0,
+                    "connect" => s
+                        .content_type
+                        .as_deref()
+                        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/connect+")),
+                    "websocket" | "ws" => (flags & och_core::ROW_FLAG_IS_WEBSOCKET) != 0,
+                    "http" => {
+                        (flags & (och_core::ROW_FLAG_IS_GRPC | och_core::ROW_FLAG_IS_WEBSOCKET))
+                            == 0
+                    }
+                    _ => true,
+                };
+                if !ok {
+                    continue;
+                }
             }
             if let Some(ref kw) = kw_needle {
                 let in_host = s.host.to_ascii_lowercase().contains(kw);
@@ -332,6 +418,21 @@ impl OpenCharlesMcpServer {
             })
         });
 
+        let authority = format!("{}:{}", detail.summary.host, detail.summary.port);
+        let grpc_summary = extract_grpc_status_summary(
+            &detail.response_headers,
+            &detail.response_trailers,
+            Some(&authority),
+            Some(&self.proto),
+        )
+        .and_then(|s| serde_json::to_value(s).ok())
+        .map(|v| self.redact_json_value(&v));
+        let ws_summary = self
+            .frame_store
+            .as_ref()
+            .and_then(|fs| fs.summary(id))
+            .and_then(|s| serde_json::to_value(s).ok());
+
         let payload = json!({
             "redacted": true,
             "summary": self.redact_summary(&detail.summary),
@@ -339,6 +440,7 @@ impl OpenCharlesMcpServer {
             "http_version": detail.http_version,
             "request_headers": self.redactor.redact_headers(&detail.request_headers),
             "response_headers": self.redactor.redact_headers(&detail.response_headers),
+            "response_trailers": self.redactor.redact_headers(&detail.response_trailers),
             "request_body_size": detail.request_body.as_ref().map(|b| b.raw_size).unwrap_or(detail.summary.req_bytes),
             "response_body_size": detail.response_body.as_ref().map(|b| b.raw_size).unwrap_or(detail.summary.res_bytes),
             "request_body_truncated": detail.request_body.as_ref().is_some_and(|b| b.truncated),
@@ -347,6 +449,8 @@ impl OpenCharlesMcpServer {
             "tls": detail.tls,
             "process": detail.process,
             "ai_summary": ai_summary,
+            "grpc_summary": grpc_summary,
+            "ws_summary": ws_summary,
         });
         self.json_ok(&payload)
     }
@@ -385,6 +489,48 @@ impl OpenCharlesMcpServer {
             }
         };
 
+        let decode_mode = p
+            .decode_mode
+            .as_deref()
+            .unwrap_or("auto")
+            .trim()
+            .to_ascii_lowercase();
+        let headers_for_part = match part {
+            BodyPart::Request => &detail.request_headers,
+            BodyPart::Response => &detail.response_headers,
+        };
+        let ct_for_part = headers_for_part
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+            .map(|h| h.value.as_str());
+        let is_ws = detail.summary.status == Some(101)
+            || (detail.summary.computed_row_flags() & och_core::ROW_FLAG_IS_WEBSOCKET) != 0;
+        let is_proto_ct = is_grpc_or_connect_content_type(ct_for_part);
+
+        let want_ws_frames = decode_mode == "ws_frames" || (decode_mode == "auto" && is_ws);
+        if want_ws_frames {
+            let f_off = p.frame_offset.unwrap_or(0);
+            let f_lim = p.frame_limit.unwrap_or(50).min(200);
+            let (total, frames) = if let Some(ref fs) = self.frame_store {
+                fs.read_frames(id, f_off, f_lim)
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+            } else {
+                (0, Vec::new())
+            };
+            let val = json!({
+                "redacted": true,
+                "flow_id": p.flow_id,
+                "decode_mode": "ws_frames",
+                "total_frames": total,
+                "frame_offset": f_off,
+                "frames": frames.into_iter().map(|mut f| {
+                    f.preview = self.redactor.redact_text(&f.preview);
+                    f
+                }).collect::<Vec<_>>(),
+            });
+            return self.json_ok(&val);
+        }
+
         let handle_opt = match part {
             BodyPart::Request => detail.request_body.as_ref(),
             BodyPart::Response => detail.response_body.as_ref(),
@@ -401,6 +547,97 @@ impl OpenCharlesMcpServer {
             });
             return self.json_ok(&payload);
         };
+
+        let want_grpc_frames = decode_mode == "grpc_frames" || (decode_mode == "auto" && is_proto_ct);
+        if want_grpc_frames {
+            let raw = self
+                .storage
+                .l3()
+                .read_slice(handle, 0, handle.raw_size.min(4 * 1024 * 1024) as usize)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            let is_connect = ct_for_part
+                .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/connect+"));
+            let authority = format!("{}:{}", detail.summary.host, detail.summary.port);
+            let enc = headers_for_part
+                .iter()
+                .find(|h| {
+                    h.name.eq_ignore_ascii_case(if is_connect {
+                        "connect-content-encoding"
+                    } else {
+                        "grpc-encoding"
+                    })
+                })
+                .map(|h| h.value.as_str());
+
+            let (frames_raw, end_stream_val) = if is_connect {
+                let decoded = decode_connect_stream(&raw, enc)
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                let end_v = decoded
+                    .end_stream
+                    .and_then(|es| serde_json::to_value(es).ok())
+                    .map(|v| self.redact_json_value(&v));
+                (decoded.frames, end_v)
+            } else {
+                let mut splitter = GrpcFrameDecoder::new(enc);
+                let parsed = splitter
+                    .push(&raw)
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                (parsed, None)
+            };
+
+            let f_off = p.frame_offset.unwrap_or(0);
+            let f_lim = p.frame_limit.unwrap_or(50).min(200);
+            let is_response = part == BodyPart::Response;
+            let decoded_frames: Vec<Value> = frames_raw
+                .iter()
+                .skip(f_off)
+                .take(f_lim)
+                .enumerate()
+                .map(|(i, f)| {
+                    let dec = self.proto.decode_rpc_message(
+                        Some(&authority),
+                        &detail.summary.path,
+                        is_response,
+                        &f.payload,
+                    );
+                    json!({
+                        "index": f_off + i,
+                        "decode_tier": dec.decode_tier,
+                        "message_type": dec.message_type,
+                        "value": self.redact_json_value(&dec.value),
+                    })
+                })
+                .collect();
+
+            let container = json!({
+                "redacted": true,
+                "flow_id": p.flow_id,
+                "part": p.part,
+                "decode_mode": "grpc_frames",
+                "total_frames": frames_raw.len(),
+                "frame_offset": f_off,
+                "frames": decoded_frames,
+                "end_stream": end_stream_val,
+            });
+            if let Some(ref jp) = p.json_path {
+                let extracted = extract_json_path(&container, jp)
+                    .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+                let matches: Vec<Value> = extracted
+                    .into_iter()
+                    .map(|v| self.redact_json_value(v))
+                    .collect();
+                let payload = json!({
+                    "redacted": true,
+                    "flow_id": p.flow_id,
+                    "part": p.part,
+                    "decode_mode": "grpc_frames",
+                    "json_path": jp,
+                    "matches": matches,
+                });
+                return self.json_ok(&payload);
+            }
+            return self.json_ok(&container);
+        }
 
         if let Some(ref jp) = p.json_path {
             let raw = self
@@ -583,7 +820,7 @@ impl OpenCharlesMcpServer {
         self.json_ok(&payload)
     }
 
-    #[tool(description = "List all active SSL Proxying, dynamically pinned bypass hosts, Map Local, Map Remote, and Rewrite rules.")]
+    #[tool(description = "List all active SSL Proxying, dynamically pinned bypass hosts, Map Local, Map Remote, Rewrite, Breakpoint, Throttle, and Script rules.")]
     async fn list_rules(
         &self,
         Parameters(_): Parameters<EmptyParams>,
@@ -597,6 +834,11 @@ impl OpenCharlesMcpServer {
             "map_local": cfg.map_local,
             "map_remote": cfg.map_remote,
             "rewrite": cfg.rewrite,
+            "breakpoints_enabled": cfg.breakpoints_enabled,
+            "breakpoints": cfg.breakpoints,
+            "throttle": cfg.throttle,
+            "scripts_enabled": cfg.scripts_enabled,
+            "scripts": cfg.scripts,
         });
         self.json_ok(&payload)
     }
@@ -672,6 +914,90 @@ impl OpenCharlesMcpServer {
             "ok": true,
             "cleared_flows": cleared,
             "clear_pinned": p.clear_pinned,
+        });
+        self.json_ok(&payload)
+    }
+
+    #[tool(description = "Inspect and resolve suspended interactive breakpoints (list_pending, execute with safe incremental patch_headers, abort, abort_all). Never writes [REDACTED:...] masks back upstream.")]
+    async fn manage_breakpoints(
+        &self,
+        Parameters(p): Parameters<ManageBreakpointsBridgeParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut p = p;
+        // Double-guard: drop any [REDACTED:...] placeholder passed in patch_headers.
+        if let Some(ref mut hdrs) = p.patch_headers {
+            hdrs.retain(|h| !h.value.contains("[REDACTED:"));
+        }
+        let raw_result = self
+            .bridge
+            .manage_breakpoints(p)
+            .await
+            .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        let mut redacted = self.redact_json_value(&raw_result);
+        // Redact base64-encoded pending bodies so binary secrets never leak verbatim.
+        if let Some(arr) = redacted.get_mut("pending").and_then(|v| v.as_array_mut()) {
+            for item in arr {
+                if let Some(obj) = item.as_object_mut() {
+                    if let Some(b64) = obj.get("body_b64").and_then(|v| v.as_str()) {
+                        let raw_len = B64_STD.decode(b64).map(|b| b.len()).unwrap_or(0);
+                        obj.insert(
+                            "body_b64".to_string(),
+                            Value::String(format!("[REDACTED:binary#{raw_len}B]")),
+                        );
+                    }
+                    if let Some(hdrs) = obj.get_mut("headers").and_then(|v| v.as_array_mut()) {
+                        for h in hdrs {
+                            if let (Some(n), Some(v)) = (
+                                h.get("name").and_then(|x| x.as_str()).map(ToOwned::to_owned),
+                                h.get("value").and_then(|x| x.as_str()).map(ToOwned::to_owned),
+                            ) {
+                                h["value"] = Value::String(self.redactor.redact_header_value(&n, &v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(obj) = redacted.as_object_mut() {
+            obj.insert("redacted".to_string(), Value::Bool(true));
+        }
+        self.json_ok(&redacted)
+    }
+
+    #[tool(description = "Configure local .proto roots/files compiled in-process by protox for Tier-1 gRPC/ConnectRPC decoding (status, set_roots, reload).")]
+    async fn configure_proto(
+        &self,
+        Parameters(p): Parameters<ConfigureProtoParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match p.action.trim().to_ascii_lowercase().as_str() {
+            "status" => {}
+            "set_roots" => {
+                let roots = p.roots.into_iter().map(PathBuf::from).collect();
+                let files = p.files.into_iter().map(PathBuf::from).collect();
+                self.proto
+                    .set_workspace(roots, files)
+                    .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            }
+            "reload" => {
+                self.proto
+                    .reload()
+                    .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            }
+            other => {
+                return Err(ErrorData::invalid_params(
+                    format!("invalid configure_proto action '{other}'"),
+                    None,
+                ));
+            }
+        }
+        let cfg = self.proto.registry().config();
+        let payload = json!({
+            "redacted": true,
+            "ok": true,
+            "roots": cfg.roots,
+            "files": cfg.files,
+            "loaded_files": self.proto.registry().loaded_file_count(),
+            "last_error": self.proto.registry().last_error(),
         });
         self.json_ok(&payload)
     }

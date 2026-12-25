@@ -31,6 +31,16 @@ pub trait UpstreamTlsProvider: Send + Sync {
         host: &str,
         alpn_protocols: &[Vec<u8>],
     ) -> Result<UpstreamTlsConnection, OchError>;
+
+    /// Connects TLS over an already-wrapped async stream (e.g. `ThrottledIo<TcpStream>`).
+    async fn connect_io(
+        &self,
+        _io: Box<dyn AsyncIoStream>,
+        _host: &str,
+        _alpn_protocols: &[Vec<u8>],
+    ) -> Result<UpstreamTlsConnection, OchError> {
+        Err(OchError::tls("connect_io unsupported by this upstream TLS provider"))
+    }
 }
 
 /// Default upstream TLS provider backed by `rustls` + `aws-lc-rs` and `webpki-roots`.
@@ -113,6 +123,29 @@ impl UpstreamTlsProvider for RustlsUpstreamProvider {
         host: &str,
         alpn_protocols: &[Vec<u8>],
     ) -> Result<UpstreamTlsConnection, OchError> {
+        self.connect_generic(tcp, host, alpn_protocols).await
+    }
+
+    async fn connect_io(
+        &self,
+        io: Box<dyn AsyncIoStream>,
+        host: &str,
+        alpn_protocols: &[Vec<u8>],
+    ) -> Result<UpstreamTlsConnection, OchError> {
+        self.connect_generic(io, host, alpn_protocols).await
+    }
+}
+
+impl RustlsUpstreamProvider {
+    async fn connect_generic<S>(
+        &self,
+        stream: S,
+        host: &str,
+        alpn_protocols: &[Vec<u8>],
+    ) -> Result<UpstreamTlsConnection, OchError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let normalized = host
             .trim()
             .strip_prefix('[')
@@ -125,7 +158,7 @@ impl UpstreamTlsProvider for RustlsUpstreamProvider {
         let cfg = self.client_config_for_alpn(alpn_protocols)?;
         let connector = TlsConnector::from(cfg);
         let tls_stream = connector
-            .connect(server_name, tcp)
+            .connect(server_name, stream)
             .await
             .map_err(|e| OchError::tls(format!("upstream TLS handshake failed for '{normalized}': {e}")))?;
         let negotiated_alpn = tls_stream

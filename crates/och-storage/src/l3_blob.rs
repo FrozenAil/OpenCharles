@@ -325,6 +325,7 @@ pub struct FinishedBlob {
     pub handle: BlobHandle,
     pub preview: String,
     pub deduplicated: bool,
+    pub trailers: Vec<och_core::HeaderPair>,
 }
 
 enum AsyncRecorderState {
@@ -454,6 +455,7 @@ fn finish_inline(buf: Vec<u8>) -> FinishedBlob {
             handle: BlobHandle::empty(),
             preview: String::new(),
             deduplicated: true,
+            trailers: Vec::new(),
         };
     }
     let raw_size = buf.len() as u64;
@@ -471,6 +473,7 @@ fn finish_inline(buf: Vec<u8>) -> FinishedBlob {
         },
         preview,
         deduplicated: false,
+        trailers: Vec::new(),
     }
 }
 
@@ -661,6 +664,7 @@ impl DiskBlobWriter {
             },
             preview,
             deduplicated,
+            trailers: Vec::new(),
         })
     }
 }

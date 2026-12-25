@@ -34,6 +34,12 @@ struct Args {
 
     #[arg(long)]
     mcp_discovery: Option<PathBuf>,
+
+    #[arg(long)]
+    control_api: Option<SocketAddr>,
+
+    #[arg(long)]
+    no_control_api: bool,
 }
 
 #[tokio::main]
@@ -57,6 +63,9 @@ async fn main() {
         import_charles_xml_path: args.import_charles,
         mcp_http_addr: args.mcp_http,
         mcp_discovery_path: args.mcp_discovery,
+        enable_control_api: !args.no_control_api,
+        control_api_addr: args.control_api,
+        write_daemon_json: !args.no_control_api,
         ..HostConfig::default()
     };
 
@@ -72,6 +81,9 @@ async fn main() {
     println!("CA_CERT={}", host.ca_cert_path().display());
     if let Some(mcp_addr) = host.mcp_http_addr() {
         println!("MCP_ADDR={mcp_addr}");
+    }
+    if let Some(ctrl_addr) = host.control_addr() {
+        println!("CONTROL_ADDR={ctrl_addr}");
     }
     let _ = std::io::stdout().flush();
 

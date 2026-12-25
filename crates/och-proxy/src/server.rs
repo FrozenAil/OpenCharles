@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
+use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, UPGRADE, USER_AGENT};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
@@ -15,13 +15,18 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use och_ai::AiTraceStore;
+use och_capture::ProcessResolver;
 use och_cert::CertificateAuthority;
 use och_core::{
-    BodyPart, FlowId, FlowIdGenerator, FlowLifecycleEvent, FlowMeta, HeaderPair,
-    InterceptDecision, OchError, TimingMetrics, TlsMetadata, now_epoch_ms,
+    BodyPart, Direction, FlowId, FlowIdGenerator, FlowLifecycleEvent, FlowMeta, HeaderPair,
+    InterceptDecision, OchError, ProcessInfo, ROW_FLAG_IS_THROTTLED, ROW_FLAG_IS_WEBSOCKET,
+    TimingMetrics, TlsMetadata, now_epoch_ms,
 };
+use och_proto::{ProtoService, StreamFrameStore, WsWireTap};
+use och_rules::CompiledThrottleHandle;
 use och_storage::StorageSink;
 use och_tls::{ClientHelloSniffer, DownstreamTlsAcceptor, PrefixedStream, UpstreamTlsProvider};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, watch};
 
@@ -31,6 +36,9 @@ use crate::interceptor::{
     ConnectContext, FlowContext, ProxyBody, ProxyRequest, ProxyResponse, RuleVerdict,
     TrafficInterceptor,
 };
+use crate::pairing::{build_ios_mobileconfig, build_pairing_html};
+use crate::proto_tap::{ChainedSideTap, ProtoBodyTap};
+use crate::throttle_io::{ThrottleDir, ThrottledBody, ThrottledIo, sleep_half_rtt};
 
 pub const REPLAY_NONCE_HEADER: &str = "x-och-replay-nonce";
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,6 +63,14 @@ impl Default for ProxyConfig {
     }
 }
 
+/// Optional Phase 2 backend extensions injected into [`ProxyServer`].
+#[derive(Clone, Default)]
+pub struct ProxyExtensions {
+    pub process_resolver: Option<Arc<ProcessResolver>>,
+    pub proto_service: Option<Arc<ProtoService>>,
+    pub frame_store: Option<Arc<StreamFrameStore>>,
+}
+
 /// Shared dependencies injected into every connection task.
 #[derive(Clone)]
 pub struct ProxyContext {
@@ -67,6 +83,9 @@ pub struct ProxyContext {
     pub id_gen: Arc<FlowIdGenerator>,
     pub ai_store: Option<Arc<AiTraceStore>>,
     pub replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
+    pub process_resolver: Option<Arc<ProcessResolver>>,
+    pub proto_service: Option<Arc<ProtoService>>,
+    pub frame_store: Option<Arc<StreamFrameStore>>,
 }
 
 /// Running handle for an async loopback/LAN proxy server.
@@ -120,6 +139,30 @@ impl ProxyServer {
         ai_store: Option<Arc<AiTraceStore>>,
         replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
     ) -> Result<ProxyHandle, OchError> {
+        Self::bind_with_phase2_extensions(
+            config,
+            ca,
+            upstream_tls,
+            interceptor,
+            storage,
+            ai_store,
+            replay_map,
+            ProxyExtensions::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_with_phase2_extensions(
+        config: ProxyConfig,
+        ca: Arc<CertificateAuthority>,
+        upstream_tls: Arc<dyn UpstreamTlsProvider>,
+        interceptor: Arc<dyn TrafficInterceptor>,
+        storage: Arc<dyn StorageSink>,
+        ai_store: Option<Arc<AiTraceStore>>,
+        replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
+        ext: ProxyExtensions,
+    ) -> Result<ProxyHandle, OchError> {
         let listener = TcpListener::bind(config.listen_addr).await?;
         let local_addr = listener.local_addr()?;
 
@@ -141,6 +184,9 @@ impl ProxyServer {
             id_gen: Arc::new(FlowIdGenerator::new()),
             ai_store,
             replay_map,
+            process_resolver: ext.process_resolver,
+            proto_service: ext.proto_service,
+            frame_store: ext.frame_store,
         };
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -180,10 +226,16 @@ impl ProxyServer {
 }
 
 async fn serve_client_tcp(stream: TcpStream, client_addr: SocketAddr, ctx: ProxyContext) {
+    let server_local_addr = stream.local_addr().ok();
+    let conn_process = match (ctx.process_resolver.as_ref(), server_local_addr) {
+        (Some(resolver), Some(local)) => resolver.resolve(client_addr, local).await,
+        _ => None,
+    };
     let io = TokioIo::new(stream);
     let svc = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
-        async move { handle_outer_request(req, client_addr, ctx).await }
+        let conn_process = conn_process.clone();
+        async move { handle_outer_request(req, client_addr, conn_process, ctx).await }
     });
 
     if let Err(err) = hyper::server::conn::http1::Builder::new()
@@ -203,6 +255,7 @@ async fn serve_client_tcp(stream: TcpStream, client_addr: SocketAddr, ctx: Proxy
 async fn handle_outer_request(
     req: Request<Incoming>,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     ctx: ProxyContext,
 ) -> Result<ProxyResponse, hyper::Error> {
     if req.method() == Method::CONNECT {
@@ -222,6 +275,7 @@ async fn handle_outer_request(
                     if let Err(err) = handle_connect_tunnel(
                         upgraded,
                         client_addr,
+                        conn_process,
                         target_host,
                         target_port,
                         ctx,
@@ -243,18 +297,22 @@ async fn handle_outer_request(
             .expect("valid 200 CONNECT response"));
     }
 
-    Ok(forward_plain_http(req, client_addr, ctx).await)
+    Ok(forward_plain_http(req, client_addr, conn_process, ctx).await)
 }
 
 async fn forward_plain_http(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     ctx: ProxyContext,
 ) -> ProxyResponse {
     let start = Instant::now();
     let started_at_ms = now_epoch_ms();
     let flow_id = ctx.id_gen.next_id();
 
+    let is_origin_form = req.uri().scheme().is_none();
+    let is_ws_upgrade = is_websocket_upgrade_request(req.headers());
+    let client_upgrade_fut = is_ws_upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, body) = req.into_parts();
     record_replay_nonce(&mut parts.headers, flow_id, &ctx.replay_map);
 
@@ -263,7 +321,11 @@ async fn forward_plain_http(
         Err(msg) => return simple_response(StatusCode::BAD_REQUEST, &msg),
     };
     parts.uri = target_uri.clone();
-    strip_hop_by_hop_headers(&mut parts.headers);
+    if is_ws_upgrade {
+        strip_hop_by_hop_preserving_upgrade(&mut parts.headers);
+    } else {
+        strip_hop_by_hop_headers(&mut parts.headers);
+    }
     parts.headers.remove("proxy-connection");
 
     let req_headers = extract_headers(&parts.headers);
@@ -278,7 +340,7 @@ async fn forward_plain_http(
         url: target_uri.to_string(),
         http_version,
         client_addr: Some(client_addr.to_string()),
-        process: None,
+        process: conn_process,
         tls: None,
         started_at_ms,
     };
@@ -306,22 +368,18 @@ async fn forward_plain_http(
     let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
-    if is_ca_download_request(&flow_ctx.meta.host, &flow_ctx.meta.path) {
-        let pem = Bytes::copy_from_slice(ctx.ca.ca_cert_pem().as_bytes());
-        return emit_synthetic_response(
-            flow_id,
-            started_at_ms,
-            start,
-            req_bytes_acc.load(Ordering::Acquire),
-            200,
-            "application/x-x509-ca-cert".to_string(),
-            vec![HeaderPair::new(
-                "Content-Disposition",
-                "attachment; filename=\"opencharles-ca-cert.pem\"",
-            )],
-            pem,
-            &ctx,
-        );
+    if let Some(local_resp) = maybe_serve_local_onboarding(
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes_acc.load(Ordering::Acquire),
+        &flow_ctx.meta.host,
+        &flow_ctx.meta.path,
+        is_origin_form,
+        proxy_req.headers().get(USER_AGENT).and_then(|v| v.to_str().ok()),
+        &ctx,
+    ) {
+        return local_resp;
     }
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
@@ -390,6 +448,47 @@ async fn forward_plain_http(
         }
     }
 
+    let throttle = ctx
+        .interceptor
+        .resolve_throttle(&flow_ctx.meta.host, flow_ctx.meta.port);
+    if let Some(ref handle) = throttle {
+        let _ = ctx
+            .storage
+            .record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+                id: flow_id,
+                add_flags: ROW_FLAG_IS_THROTTLED,
+                ai_model: None,
+                rule_badge: None,
+                method: None,
+                scheme: None,
+                host: None,
+                port: None,
+                path: None,
+                url: None,
+                request_headers: None,
+            });
+        sleep_half_rtt(handle).await;
+        let (p, b) = proxy_req.into_parts();
+        proxy_req = Request::from_parts(
+            p,
+            ThrottledBody::new(b, Arc::clone(handle), ThrottleDir::Uplink).boxed(),
+        );
+    }
+
+    if is_ws_upgrade {
+        return forward_websocket_plain_http(
+            proxy_req,
+            client_upgrade_fut,
+            flow_ctx,
+            flow_id,
+            started_at_ms,
+            start,
+            throttle,
+            &ctx,
+        )
+        .await;
+    }
+
     let upstream_res = match ctx.http_client.request(proxy_req).await {
         Ok(res) => res,
         Err(err) => {
@@ -414,6 +513,7 @@ async fn forward_plain_http(
         req_bytes_acc,
         req_headers,
         req_body_sample,
+        throttle,
         &ctx,
     )
     .await
@@ -422,6 +522,7 @@ async fn forward_plain_http(
 async fn handle_connect_tunnel(
     upgraded: Upgraded,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     target_host: String,
     target_port: u16,
     ctx: ProxyContext,
@@ -465,6 +566,7 @@ async fn handle_connect_tunnel(
                 tunnel_flow_id,
                 prefixed,
                 client_addr,
+                conn_process,
                 target_host,
                 target_port,
                 eff_tls,
@@ -479,6 +581,7 @@ async fn handle_connect_tunnel(
                 tunnel_flow_id,
                 prefixed,
                 client_addr,
+                conn_process,
                 target_host,
                 target_port,
                 tls_meta,
@@ -497,6 +600,7 @@ async fn run_passthrough_tunnel(
     flow_id: FlowId,
     mut client_stream: PrefixedStream<TokioIo<Upgraded>>,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     target_host: String,
     target_port: u16,
     tls_meta: Option<TlsMetadata>,
@@ -518,7 +622,7 @@ async fn run_passthrough_tunnel(
         url: format!("https://{display_host}:{target_port}"),
         http_version: "TLS-TUNNEL".to_string(),
         client_addr: Some(client_addr.to_string()),
-        process: None,
+        process: conn_process,
         tls: tls_meta,
         started_at_ms,
     };
@@ -531,7 +635,7 @@ async fn run_passthrough_tunnel(
             is_tunnel: true,
         });
 
-    let mut upstream_tcp = match connect_tcp(&target_host, target_port).await {
+    let upstream_tcp = match connect_tcp(&target_host, target_port).await {
         Ok(s) => s,
         Err(err) => {
             let _ = ctx
@@ -545,9 +649,36 @@ async fn run_passthrough_tunnel(
         }
     };
 
-    let (tx_bytes, rx_bytes) = tokio::io::copy_bidirectional(&mut client_stream, &mut upstream_tcp)
-        .await
-        .map_err(OchError::Io)?;
+    let throttle = ctx
+        .interceptor
+        .resolve_throttle(&display_host, target_port)
+        .or_else(|| ctx.interceptor.resolve_throttle(&target_host, target_port));
+    let (tx_bytes, rx_bytes) = if let Some(handle) = throttle {
+        let _ = ctx
+            .storage
+            .record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+                id: flow_id,
+                add_flags: ROW_FLAG_IS_THROTTLED,
+                ai_model: None,
+                rule_badge: None,
+                method: None,
+                scheme: None,
+                host: None,
+                port: None,
+                path: None,
+                url: None,
+                request_headers: None,
+            });
+        let mut throttled_tcp = ThrottledIo::new(upstream_tcp, handle);
+        tokio::io::copy_bidirectional(&mut client_stream, &mut throttled_tcp)
+            .await
+            .map_err(OchError::Io)?
+    } else {
+        let mut upstream_tcp = upstream_tcp;
+        tokio::io::copy_bidirectional(&mut client_stream, &mut upstream_tcp)
+            .await
+            .map_err(OchError::Io)?
+    };
     let _ = ctx
         .storage
         .record_flow_event_fast(FlowLifecycleEvent::TunnelClosed {
@@ -570,9 +701,20 @@ async fn connect_upstream_sender(
     tls_host: &str,
     port: u16,
     offered_alpn: &[Vec<u8>],
+    throttle: Option<Arc<CompiledThrottleHandle>>,
 ) -> Result<(UpstreamSender, Option<Vec<u8>>), OchError> {
     let tcp = connect_tcp(connect_host, port).await?;
-    let conn = upstream_tls.connect(tcp, tls_host, offered_alpn).await?;
+    let conn = if let Some(handle) = throttle {
+        upstream_tls
+            .connect_io(
+                Box::new(ThrottledIo::new(tcp, handle)),
+                tls_host,
+                offered_alpn,
+            )
+            .await?
+    } else {
+        upstream_tls.connect(tcp, tls_host, offered_alpn).await?
+    };
     let negotiated = conn.negotiated_alpn.clone();
     let io = TokioIo::new(conn.stream);
 
@@ -593,7 +735,7 @@ async fn connect_upstream_sender(
             .await
             .map_err(|e| OchError::proxy(format!("upstream H1 handshake failed: {e}")))?;
         tokio::spawn(async move {
-            if let Err(err) = connection.await {
+            if let Err(err) = connection.with_upgrades().await {
                 tracing::debug!(error = %err, "upstream H1 connection closed");
             }
         });
@@ -606,6 +748,7 @@ async fn run_mitm_tunnel(
     tunnel_flow_id: FlowId,
     client_stream: PrefixedStream<TokioIo<Upgraded>>,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     target_host: String,
     target_port: u16,
     tls_meta: Option<TlsMetadata>,
@@ -628,6 +771,11 @@ async fn run_mitm_tunnel(
         offered_alpn.push(b"http/1.1".to_vec());
     }
 
+    let throttle = ctx
+        .interceptor
+        .resolve_throttle(&cert_host, target_port)
+        .or_else(|| ctx.interceptor.resolve_throttle(&target_host, target_port));
+
     // Pre-warm leaf cert and connect upstream TLS concurrently.
     let (cert_res, upstream_res) = tokio::join!(
         ctx.downstream_tls.prepare_host(&cert_host),
@@ -637,6 +785,7 @@ async fn run_mitm_tunnel(
             &cert_host,
             target_port,
             &offered_alpn,
+            throttle.clone(),
         )
     );
     cert_res?;
@@ -675,7 +824,7 @@ async fn run_mitm_tunnel(
                 url: format!("https://{cert_host}:{target_port}"),
                 http_version: "TLS-MITM".to_string(),
                 client_addr: Some(client_addr.to_string()),
-                process: None,
+                process: conn_process,
                 tls: Some(fail_tls),
                 started_at_ms,
             };
@@ -713,6 +862,8 @@ async fn run_mitm_tunnel(
     let cert_host_arc: Arc<str> = Arc::from(cert_host);
     let mitm_tls_arc = Arc::new(mitm_tls_meta);
     let alpn_arc = Arc::new(offered_alpn);
+    let proc_arc = conn_process;
+    let throttle_arc = throttle;
 
     let svc = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
@@ -721,11 +872,14 @@ async fn run_mitm_tunnel(
         let cert_host = Arc::clone(&cert_host_arc);
         let mitm_tls = Arc::clone(&mitm_tls_arc);
         let offered_alpn = Arc::clone(&alpn_arc);
+        let conn_process = proc_arc.clone();
+        let throttle = throttle_arc.clone();
         async move {
             Ok::<_, hyper::Error>(
                 forward_mitm_request(
                     req,
                     client_addr,
+                    conn_process,
                     &target_host,
                     &cert_host,
                     target_port,
@@ -733,6 +887,7 @@ async fn run_mitm_tunnel(
                     &offered_alpn,
                     shared_sender,
                     is_h2,
+                    throttle,
                     ctx,
                 )
                 .await,
@@ -749,6 +904,7 @@ async fn run_mitm_tunnel(
             .preserve_header_case(true)
             .keep_alive(true)
             .serve_connection(io, svc)
+            .with_upgrades()
             .await
     };
 
@@ -763,8 +919,9 @@ async fn run_mitm_tunnel(
 
 #[allow(clippy::too_many_arguments)]
 async fn forward_mitm_request(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
     target_host: &str,
     cert_host: &str,
     target_port: u16,
@@ -772,12 +929,15 @@ async fn forward_mitm_request(
     offered_alpn: &[Vec<u8>],
     shared_sender: Arc<Mutex<Option<UpstreamSender>>>,
     is_h2: bool,
+    throttle: Option<Arc<CompiledThrottleHandle>>,
     ctx: ProxyContext,
 ) -> ProxyResponse {
     let start = Instant::now();
     let started_at_ms = now_epoch_ms();
     let flow_id = ctx.id_gen.next_id();
 
+    let is_ws_upgrade = !is_h2 && is_websocket_upgrade_request(req.headers());
+    let client_upgrade_fut = is_ws_upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, body) = req.into_parts();
     record_replay_nonce(&mut parts.headers, flow_id, &ctx.replay_map);
 
@@ -806,7 +966,11 @@ async fn forward_mitm_request(
             parts.headers.insert(HOST, hv);
         }
     }
-    strip_hop_by_hop_headers(&mut parts.headers);
+    if is_ws_upgrade {
+        strip_hop_by_hop_preserving_upgrade(&mut parts.headers);
+    } else {
+        strip_hop_by_hop_headers(&mut parts.headers);
+    }
 
     let req_headers = extract_headers(&parts.headers);
     let http_version = format_version(parts.version);
@@ -820,7 +984,7 @@ async fn forward_mitm_request(
         url: full_url,
         http_version,
         client_addr: Some(client_addr.to_string()),
-        process: None,
+        process: conn_process,
         tls: Some(tls_meta),
         started_at_ms,
     };
@@ -832,6 +996,23 @@ async fn forward_mitm_request(
             request_headers: req_headers.clone(),
             is_tunnel: false,
         });
+    if throttle.is_some() {
+        let _ = ctx
+            .storage
+            .record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+                id: flow_id,
+                add_flags: ROW_FLAG_IS_THROTTLED,
+                ai_model: None,
+                rule_badge: None,
+                method: None,
+                scheme: None,
+                host: None,
+                port: None,
+                path: None,
+                url: None,
+                request_headers: None,
+            });
+    }
 
     let req_bytes_acc = Arc::new(AtomicU64::new(0));
     let (req_body_sample, forward_body) = prepare_request_body(
@@ -848,22 +1029,18 @@ async fn forward_mitm_request(
     let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
-    if is_ca_download_request(&flow_ctx.meta.host, &flow_ctx.meta.path) {
-        let pem = Bytes::copy_from_slice(ctx.ca.ca_cert_pem().as_bytes());
-        return emit_synthetic_response(
-            flow_id,
-            started_at_ms,
-            start,
-            req_bytes_acc.load(Ordering::Acquire),
-            200,
-            "application/x-x509-ca-cert".to_string(),
-            vec![HeaderPair::new(
-                "Content-Disposition",
-                "attachment; filename=\"opencharles-ca-cert.pem\"",
-            )],
-            pem,
-            &ctx,
-        );
+    if let Some(local_resp) = maybe_serve_local_onboarding(
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes_acc.load(Ordering::Acquire),
+        &flow_ctx.meta.host,
+        &flow_ctx.meta.path,
+        false,
+        proxy_req.headers().get(USER_AGENT).and_then(|v| v.to_str().ok()),
+        &ctx,
+    ) {
+        return local_resp;
     }
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
@@ -950,6 +1127,7 @@ async fn forward_mitm_request(
                 cert_host,
                 target_port,
                 offered_alpn,
+                throttle.clone(),
             )
             .await
             {
@@ -981,7 +1159,7 @@ async fn forward_mitm_request(
         }
     };
 
-    let res = match upstream_res {
+    let mut res = match upstream_res {
         Ok(res) => res,
         Err(err) => {
             let _ = ctx
@@ -995,6 +1173,20 @@ async fn forward_mitm_request(
         }
     };
 
+    if is_ws_upgrade && res.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let upstream_upgrade_fut = hyper::upgrade::on(&mut res);
+        let ttfb_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return complete_websocket_upgrade(
+            res,
+            client_upgrade_fut,
+            upstream_upgrade_fut,
+            flow_id,
+            ttfb_ms,
+            start,
+            &ctx,
+        );
+    }
+
     finalize_proxied_response(
         res,
         flow_ctx,
@@ -1004,6 +1196,7 @@ async fn forward_mitm_request(
         req_bytes_acc,
         req_headers,
         req_body_sample,
+        None,
         &ctx,
     )
     .await
@@ -1050,7 +1243,7 @@ async fn forward_map_remote(
             *proxy_req.uri_mut() = pq;
         }
         let offered = vec![b"http/1.1".to_vec()];
-        match connect_upstream_sender(&ctx.upstream_tls, &host, &host, port, &offered).await {
+        match connect_upstream_sender(&ctx.upstream_tls, &host, &host, port, &offered, None).await {
             Ok((mut sender, negotiated)) => {
                 if negotiated.as_deref() == Some(b"h2") {
                     *proxy_req.uri_mut() = target_uri;
@@ -1106,6 +1299,7 @@ async fn forward_map_remote(
         req_bytes_acc,
         req_headers,
         req_body_sample,
+        None,
         ctx,
     )
     .await
@@ -1121,6 +1315,7 @@ async fn finalize_proxied_response(
     req_bytes_acc: Arc<AtomicU64>,
     req_headers: Vec<HeaderPair>,
     req_body_sample: Option<Bytes>,
+    plain_throttle: Option<Arc<CompiledThrottleHandle>>,
     ctx: &ProxyContext,
 ) -> ProxyResponse {
     let ttfb_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1128,8 +1323,22 @@ async fn finalize_proxied_response(
     strip_hop_by_hop_headers(&mut res_parts.headers);
 
     let mut proxy_res: ProxyResponse = Response::from_parts(res_parts, res_body.boxed());
-    if let Err(err) = ctx.interceptor.on_response(&mut flow_ctx, &mut proxy_res).await {
-        tracing::warn!(flow_id = %flow_id, error = %err, "on_response hook failed");
+    match ctx.interceptor.on_response(&mut flow_ctx, &mut proxy_res).await {
+        Ok(RuleVerdict::Abort) => {
+            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: "response aborted by rule".to_string(),
+                    duration_ms,
+                });
+            return simple_response(StatusCode::BAD_GATEWAY, "response aborted by rule");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(flow_id = %flow_id, error = %err, "on_response hook failed");
+        }
     }
 
     let (res_parts, res_inner_body) = proxy_res.into_parts();
@@ -1148,13 +1357,14 @@ async fn finalize_proxied_response(
             id: flow_id,
             status,
             http_version,
-            headers: res_headers,
+            headers: res_headers.clone(),
             content_type: content_type.clone(),
             ttfb_ms,
         });
 
     let ai_tap = AiResponseTap::maybe_create(
         ctx.ai_store.as_ref(),
+        Some(&ctx.storage),
         &flow_ctx.meta,
         &req_headers,
         req_body_sample.as_deref(),
@@ -1162,25 +1372,47 @@ async fn finalize_proxied_response(
         content_type.as_deref(),
         None,
     );
+    let proto_tap = ProtoBodyTap::maybe_create(
+        ctx.proto_service.as_ref(),
+        ctx.frame_store.as_ref(),
+        flow_id,
+        Direction::ServerToClient,
+        &flow_ctx.meta.host,
+        flow_ctx.meta.port,
+        &flow_ctx.meta.path,
+        content_type.as_deref(),
+        &res_headers,
+        true,
+    );
+    let side_tap = ChainedSideTap::combine(ai_tap, proto_tap);
 
     let res_recorder = ctx
         .storage
         .create_async_blob_recorder(flow_id, BodyPart::Response);
     let storage_for_res = Arc::clone(&ctx.storage);
-    let wrapped_body = RecordingBody::new(
+    let recorded_body = RecordingBody::new(
         res_inner_body,
         res_recorder,
         start,
         Box::new(move |res, total_ms| {
             let req_bytes = req_bytes_acc.load(Ordering::Acquire);
-            let (res_bytes, response_body, response_preview) = match res {
+            let (res_bytes, response_body, response_preview, trailers) = match res {
                 Ok(finished) => (
                     finished.handle.raw_size,
                     (finished.handle.raw_size > 0).then_some(finished.handle),
                     finished.preview,
+                    finished.trailers,
                 ),
-                Err(_) => (0, None, String::new()),
+                Err(_) => (0, None, String::new(), Vec::new()),
             };
+            if !trailers.is_empty() {
+                let _ = storage_for_res.record_flow_event_fast(
+                    FlowLifecycleEvent::ResponseTrailersRecorded {
+                        id: flow_id,
+                        trailers,
+                    },
+                );
+            }
             let timing = TimingMetrics {
                 started_at_ms,
                 dns_ms: None,
@@ -1200,8 +1432,13 @@ async fn finalize_proxied_response(
             });
         }),
     )
-    .with_side_tap(ai_tap)
-    .boxed();
+    .with_side_tap(side_tap);
+
+    let wrapped_body = if let Some(handle) = plain_throttle {
+        ThrottledBody::new(recorded_body, handle, ThrottleDir::Downlink).boxed()
+    } else {
+        recorded_body.boxed()
+    };
 
     Response::from_parts(res_parts, wrapped_body)
 }
@@ -1263,6 +1500,26 @@ async fn prepare_request_body(
     }
 
     // Fast path for non-AI traffic: zero buffering, pure streaming pass-through.
+    let proto_tap = if ctx.proto_service.is_some() {
+        let req_ct = req_headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+            .map(|h| h.value.as_str());
+        ProtoBodyTap::maybe_create(
+            ctx.proto_service.as_ref(),
+            ctx.frame_store.as_ref(),
+            flow_id,
+            Direction::ClientToServer,
+            &meta.host,
+            meta.port,
+            &meta.path,
+            req_ct,
+            req_headers,
+            false,
+        )
+    } else {
+        None
+    };
     let req_recorder = ctx
         .storage
         .create_async_blob_recorder(flow_id, BodyPart::Request);
@@ -1287,15 +1544,334 @@ async fn prepare_request_body(
             }
         }),
     )
+    .with_side_tap(proto_tap)
     .boxed();
     (None, req_body)
 }
 
-fn is_ca_download_request(host: &str, path: &str) -> bool {
-    let host_l = host.trim().to_ascii_lowercase();
+#[allow(clippy::too_many_arguments)]
+fn maybe_serve_local_onboarding(
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes: u64,
+    host: &str,
+    path: &str,
+    is_origin_form: bool,
+    user_agent: Option<&str>,
+    ctx: &ProxyContext,
+) -> Option<ProxyResponse> {
+    let host_t = host.trim();
+    let is_virtual = host_t.eq_ignore_ascii_case("chls.pro")
+        || host_t.eq_ignore_ascii_case("och.local")
+        || host_t.eq_ignore_ascii_case("opencharles.local");
     let path_base = path.split('?').next().unwrap_or(path);
-    matches!(host_l.as_str(), "chls.pro" | "och.local" | "opencharles.local")
-        && matches!(path_base, "/ssl" | "/ca.pem" | "/ca.crt" | "/ca.cer")
+    if !is_virtual && !is_origin_form {
+        return None;
+    }
+
+    match path_base {
+        "/ssl" | "/ca.pem" | "/ca.crt" | "/ca.cer" => {
+            let pem = Bytes::copy_from_slice(ctx.ca.ca_cert_pem().as_bytes());
+            Some(emit_synthetic_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes,
+                200,
+                "application/x-x509-ca-cert".to_string(),
+                vec![HeaderPair::new(
+                    "Content-Disposition",
+                    "attachment; filename=\"opencharles-ca-cert.pem\"",
+                )],
+                pem,
+                ctx,
+            ))
+        }
+        "/pair" => {
+            let html = build_pairing_html(&ctx.ca, user_agent);
+            Some(emit_synthetic_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes,
+                200,
+                "text/html; charset=utf-8".to_string(),
+                Vec::new(),
+                Bytes::from(html),
+                ctx,
+            ))
+        }
+        "/ios.mobileconfig" => {
+            let profile = build_ios_mobileconfig(&ctx.ca);
+            Some(emit_synthetic_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes,
+                200,
+                "application/x-apple-aspen-config".to_string(),
+                vec![HeaderPair::new(
+                    "Content-Disposition",
+                    "attachment; filename=\"opencharles-root-ca.mobileconfig\"",
+                )],
+                Bytes::from(profile),
+                ctx,
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_websocket_plain_http(
+    proxy_req: ProxyRequest,
+    client_upgrade_fut: Option<hyper::upgrade::OnUpgrade>,
+    flow_ctx: FlowContext,
+    flow_id: FlowId,
+    _started_at_ms: u64,
+    start: Instant,
+    throttle: Option<Arc<CompiledThrottleHandle>>,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    let tcp = match connect_tcp(&flow_ctx.meta.host, flow_ctx.meta.port).await {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: err.to_string(),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
+        }
+    };
+
+    let io: Box<dyn och_tls::AsyncIoStream> = if let Some(handle) = throttle {
+        Box::new(ThrottledIo::new(tcp, handle))
+    } else {
+        Box::new(tcp)
+    };
+    let (mut sender, conn) = match hyper::client::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .handshake(TokioIo::new(io))
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: err.to_string(),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return simple_response(StatusCode::BAD_GATEWAY, &format!("ws upstream handshake failed: {err}"));
+        }
+    };
+    tokio::spawn(async move {
+        let _ = conn.with_upgrades().await;
+    });
+
+    let mut res = match sender.send_request(proxy_req).await {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: err.to_string(),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return simple_response(StatusCode::BAD_GATEWAY, &format!("ws upstream error: {err}"));
+        }
+    };
+
+    let ttfb_ms = start.elapsed().as_secs_f64() * 1000.0;
+    if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let upstream_upgrade_fut = hyper::upgrade::on(&mut res);
+        return complete_websocket_upgrade(
+            res,
+            client_upgrade_fut,
+            upstream_upgrade_fut,
+            flow_id,
+            ttfb_ms,
+            start,
+            ctx,
+        );
+    }
+
+    let (mut res_parts, res_body) = res.into_parts();
+    strip_hop_by_hop_headers(&mut res_parts.headers);
+    let headers = extract_headers(&res_parts.headers);
+    let status = res_parts.status.as_u16();
+    let _ = ctx
+        .storage
+        .record_flow_event_fast(FlowLifecycleEvent::ResponseHead {
+            id: flow_id,
+            status,
+            http_version: format_version(res_parts.version),
+            headers,
+            content_type: None,
+            ttfb_ms,
+        });
+    Response::from_parts(res_parts, res_body.boxed())
+}
+
+fn complete_websocket_upgrade(
+    upstream_res: Response<Incoming>,
+    client_upgrade_fut: Option<hyper::upgrade::OnUpgrade>,
+    upstream_upgrade_fut: hyper::upgrade::OnUpgrade,
+    flow_id: FlowId,
+    ttfb_ms: f64,
+    start: Instant,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    let (res_parts, _body) = upstream_res.into_parts();
+    let res_headers = extract_headers(&res_parts.headers);
+    let permessage_deflate = res_headers.iter().any(|h| {
+        h.name.eq_ignore_ascii_case("sec-websocket-extensions")
+            && h.value.to_ascii_lowercase().contains("permessage-deflate")
+    });
+
+    let _ = ctx
+        .storage
+        .record_flow_event_fast(FlowLifecycleEvent::ResponseHead {
+            id: flow_id,
+            status: 101,
+            http_version: format_version(res_parts.version),
+            headers: res_headers,
+            content_type: None,
+            ttfb_ms,
+        });
+    let _ = ctx
+        .storage
+        .record_flow_event_fast(FlowLifecycleEvent::MetadataAnnotated {
+            id: flow_id,
+            add_flags: ROW_FLAG_IS_WEBSOCKET,
+            ai_model: None,
+            rule_badge: None,
+            method: None,
+            scheme: None,
+            host: None,
+            port: None,
+            path: None,
+            url: None,
+            request_headers: None,
+        });
+
+    if let Some(client_up) = client_upgrade_fut {
+        let storage = Arc::clone(&ctx.storage);
+        let frame_store = ctx.frame_store.clone();
+        tokio::spawn(async move {
+            let Ok(client_io) = client_up.await else {
+                return;
+            };
+            let Ok(upstream_io) = upstream_upgrade_fut.await else {
+                return;
+            };
+            let (tx_bytes, rx_bytes) = copy_with_ws_tap(
+                TokioIo::new(client_io),
+                TokioIo::new(upstream_io),
+                flow_id,
+                permessage_deflate,
+                frame_store,
+            )
+            .await;
+            let _ = storage.record_flow_event_fast(FlowLifecycleEvent::TunnelClosed {
+                id: flow_id,
+                tx_bytes,
+                rx_bytes,
+                duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+            });
+        });
+    }
+
+    Response::from_parts(res_parts, empty_body())
+}
+
+async fn copy_with_ws_tap<C, U>(
+    client: C,
+    upstream: U,
+    flow_id: FlowId,
+    permessage_deflate: bool,
+    frame_store: Option<Arc<StreamFrameStore>>,
+) -> (u64, u64)
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    U: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut c_read, mut c_write) = tokio::io::split(client);
+    let (mut u_read, mut u_write) = tokio::io::split(upstream);
+
+    let store_c2s = frame_store.clone();
+    let c2s = async move {
+        let mut tap = WsWireTap::new(Direction::ClientToServer, permessage_deflate);
+        let mut buf = [0u8; 16 * 1024];
+        let mut total = 0u64;
+        loop {
+            match c_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total += n as u64;
+                    if let Some(ref fs) = store_c2s {
+                        for frame in tap.push(&buf[..n], now_epoch_ms()) {
+                            fs.append_ws_frame(flow_id, frame);
+                        }
+                    }
+                    if u_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = u_write.shutdown().await;
+        total
+    };
+
+    let store_s2c = frame_store;
+    let s2c = async move {
+        let mut tap = WsWireTap::new(Direction::ServerToClient, permessage_deflate);
+        let mut buf = [0u8; 16 * 1024];
+        let mut total = 0u64;
+        loop {
+            match u_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total += n as u64;
+                    if let Some(ref fs) = store_s2c {
+                        for frame in tap.push(&buf[..n], now_epoch_ms()) {
+                            fs.append_ws_frame(flow_id, frame);
+                        }
+                    }
+                    if c_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = c_write.shutdown().await;
+        total
+    };
+
+    tokio::join!(c2s, s2c)
+}
+
+fn is_websocket_upgrade_request(headers: &HeaderMap) -> bool {
+    headers
+        .get(UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+fn strip_hop_by_hop_preserving_upgrade(headers: &mut HeaderMap) {
+    headers.remove("keep-alive");
+    headers.remove("proxy-authenticate");
+    headers.remove("proxy-authorization");
+    headers.remove("te");
+    headers.remove("trailers");
+    headers.remove("transfer-encoding");
 }
 
 #[allow(clippy::too_many_arguments)]

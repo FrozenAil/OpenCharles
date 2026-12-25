@@ -1,17 +1,22 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use och_core::{FlowId, FlowState, FlowSummary, HostTreeNode, OchError, ViewportSnapshot};
+use och_core::{
+    FlowId, FlowState, FlowSummary, HostTreeNode, OCHV_STATE_PAUSED, OchError, ROW_FLAG_MITM,
+    ViewportSnapshot,
+};
 
 const FRAME_MAGIC: &[u8; 4] = b"OCHV";
 const FRAME_VERSION: u8 = 1;
+/// Header flag byte 5 bit enabling `OCHV v1.1` trailing row strings (`aiModel`, `ruleBadge`, `processName`).
+pub const OCHV_HEADER_FLAG_EXT_V1_1: u8 = 0x01;
 
-/// Encodes a [`ViewportSnapshot`] into the compact `OCHV` binary wire format for 30 Hz raw IPC pushes.
+/// Encodes a [`ViewportSnapshot`] into the compact `OCHV v1.1` binary wire format for 30 Hz raw IPC pushes.
 pub fn encode_viewport_frame(snapshot: &ViewportSnapshot) -> Bytes {
-    let estimated = 40 + snapshot.host_tree.len() * 40 + snapshot.rows.len() * 96;
+    let estimated = 52 + snapshot.host_tree.len() * 40 + snapshot.rows.len() * 112;
     let mut buf = BytesMut::with_capacity(estimated);
 
     buf.put_slice(FRAME_MAGIC);
     buf.put_u8(FRAME_VERSION);
-    buf.put_u8(0); // reserved flags
+    buf.put_u8(OCHV_HEADER_FLAG_EXT_V1_1);
     buf.put_u16_le(0); // reserved
     buf.put_u64_le(snapshot.revision);
     buf.put_u64_le(snapshot.total_flows);
@@ -33,8 +38,8 @@ pub fn encode_viewport_frame(snapshot: &ViewportSnapshot) -> Bytes {
 
     for row in &snapshot.rows {
         buf.put_u64_le(row.id.as_u64());
-        buf.put_u8(state_to_u8(row.state));
-        buf.put_u8(u8::from(row.mitm));
+        buf.put_u8(row.effective_state_tag());
+        buf.put_u8(row.computed_row_flags());
         buf.put_u16_le(row.port);
         buf.put_u16_le(row.status.unwrap_or(0));
         put_str(&mut buf, &row.scheme);
@@ -47,15 +52,18 @@ pub fn encode_viewport_frame(snapshot: &ViewportSnapshot) -> Bytes {
         buf.put_u64_le(row.started_at_ms);
         buf.put_f64_le(row.duration_ms);
         put_opt_str(&mut buf, row.error.as_deref());
+        put_opt_str(&mut buf, row.ai_model.as_deref());
+        put_opt_str(&mut buf, row.rule_badge.as_deref());
+        put_opt_str(&mut buf, row.process_name.as_deref());
     }
 
     buf.freeze()
 }
 
-/// Decodes a binary `OCHV` frame produced by [`encode_viewport_frame`].
+/// Decodes a binary `OCHV v1.0` or `v1.1` frame produced by [`encode_viewport_frame`].
 pub fn decode_viewport_frame(data: &[u8]) -> Result<ViewportSnapshot, OchError> {
     let mut cur = data;
-    if cur.remaining() < 48 {
+    if cur.remaining() < 52 {
         return Err(OchError::protocol("viewport frame shorter than header"));
     }
     let mut magic = [0u8; 4];
@@ -69,7 +77,8 @@ pub fn decode_viewport_frame(data: &[u8]) -> Result<ViewportSnapshot, OchError> 
             "unsupported viewport frame version: {version}"
         )));
     }
-    let _flags = cur.get_u8();
+    let flags = cur.get_u8();
+    let has_v11 = (flags & OCHV_HEADER_FLAG_EXT_V1_1) != 0;
     let _reserved = cur.get_u16_le();
     let revision = cur.get_u64_le();
     let total_flows = cur.get_u64_le();
@@ -104,8 +113,15 @@ pub fn decode_viewport_frame(data: &[u8]) -> Result<ViewportSnapshot, OchError> 
     for _ in 0..rows_len {
         ensure_remaining(cur, 8 + 1 + 1 + 2 + 2)?;
         let id = FlowId(cur.get_u64_le());
-        let state = u8_to_state(cur.get_u8())?;
-        let mitm = cur.get_u8() != 0;
+        let state_tag = cur.get_u8();
+        let (state, paused) = if state_tag == OCHV_STATE_PAUSED {
+            (FlowState::Pending, true)
+        } else {
+            (u8_to_state(state_tag)?, false)
+        };
+        let row_flags = cur.get_u8();
+        let mitm = (row_flags & ROW_FLAG_MITM) != 0;
+        let row_flags_ext = row_flags & !ROW_FLAG_MITM;
         let port = cur.get_u16_le();
         let raw_status = cur.get_u16_le();
         let status = if raw_status == 0 {
@@ -124,6 +140,15 @@ pub fn decode_viewport_frame(data: &[u8]) -> Result<ViewportSnapshot, OchError> 
         let started_at_ms = cur.get_u64_le();
         let duration_ms = cur.get_f64_le();
         let error = get_opt_str(&mut cur)?;
+        let (ai_model, rule_badge, process_name) = if has_v11 {
+            (
+                get_opt_str(&mut cur)?,
+                get_opt_str(&mut cur)?,
+                get_opt_str(&mut cur)?,
+            )
+        } else {
+            (None, None, None)
+        };
         rows.push(FlowSummary {
             id,
             state,
@@ -140,6 +165,11 @@ pub fn decode_viewport_frame(data: &[u8]) -> Result<ViewportSnapshot, OchError> 
             duration_ms,
             mitm,
             error,
+            paused,
+            row_flags_ext,
+            ai_model,
+            rule_badge,
+            process_name,
         });
     }
 
@@ -194,17 +224,6 @@ fn get_opt_str(cur: &mut &[u8]) -> Result<Option<String>, OchError> {
         Ok(None)
     } else {
         Ok(Some(get_str(cur)?))
-    }
-}
-
-fn state_to_u8(state: FlowState) -> u8 {
-    match state {
-        FlowState::Pending => 0,
-        FlowState::Streaming => 1,
-        FlowState::Completed => 2,
-        FlowState::Tunneled => 3,
-        FlowState::Blocked => 4,
-        FlowState::Failed => 5,
     }
 }
 

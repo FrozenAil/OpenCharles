@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::matcher::{HeaderCondition, RuleMatcher};
 use crate::model::{
-    MapLocalRule, MapRemoteRule, RewriteAction, RewriteActionKind, RewritePhase, RewriteRule,
-    RuleSetConfig, TextMatch,
+    BreakpointRule, MapLocalRule, MapRemoteRule, RewriteAction, RewriteActionKind, RewritePhase,
+    RewriteRule, RuleSetConfig, TextMatch,
 };
 use crate::ssl::LocationPattern;
+use crate::throttle::{ThrottlePreset, ThrottleProfile};
 
 /// Summary of a Charles XML tool configuration import.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,10 @@ pub struct CharlesImportReport {
     pub map_remote_imported: usize,
     pub rewrite_sets_imported: usize,
     pub rewrite_actions_imported: usize,
+    #[serde(default)]
+    pub breakpoints_imported: usize,
+    #[serde(default)]
+    pub throttle_hosts_imported: usize,
     pub warnings: Vec<String>,
 }
 
@@ -35,7 +40,14 @@ pub fn import_charles_xml(xml: &str) -> Result<(RuleSetConfig, CharlesImportRepo
     let root = doc.root_element();
     let sections: Vec<Node<'_, '_>> = if matches!(
         root.tag_name().name(),
-        "sslProxying" | "sslLocations" | "mapLocal" | "map" | "mapRemote" | "rewrite"
+        "sslProxying"
+            | "sslLocations"
+            | "mapLocal"
+            | "map"
+            | "mapRemote"
+            | "rewrite"
+            | "breakpoints"
+            | "throttling"
     ) {
         vec![root]
     } else {
@@ -55,6 +67,12 @@ pub fn import_charles_xml(xml: &str) -> Result<(RuleSetConfig, CharlesImportRepo
             }
             "rewrite" => {
                 parse_rewrite_section(node, &mut cfg, &mut report);
+            }
+            "breakpoints" => {
+                parse_breakpoints_section(node, &mut cfg, &mut report);
+            }
+            "throttling" => {
+                parse_throttling_section(node, &mut cfg, &mut report);
             }
             other => {
                 report.warnings.push(format!(
@@ -448,6 +466,85 @@ fn parse_source_matcher(node: Node<'_, '_>) -> RuleMatcher {
         header,
         body_contains: None,
         body_regex: None,
+    }
+}
+
+fn parse_breakpoints_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    let tool_enabled = child_bool(node, "toolEnabled").unwrap_or(false);
+    if tool_enabled {
+        cfg.breakpoints_enabled = true;
+    }
+    let mut seq = 1usize;
+    for child in node.children().filter(|n| n.is_element()) {
+        if child.tag_name().name() != "breakpoints" && child.tag_name().name() != "locations" {
+            continue;
+        }
+        for bp in child.children().filter(|n| n.is_element()) {
+            let enabled = child_bool(bp, "enabled").unwrap_or(true);
+            let intercept_request = child_bool(bp, "request").unwrap_or(true);
+            let intercept_response = child_bool(bp, "response").unwrap_or(false);
+            let matcher = child_elem(bp, "location")
+                .map(parse_source_matcher)
+                .unwrap_or_else(|| parse_source_matcher(bp));
+            let name = matcher
+                .host
+                .clone()
+                .unwrap_or_else(|| format!("breakpoint-{seq}"));
+            cfg.breakpoints.push(BreakpointRule {
+                id: format!("charles-bp-{seq}"),
+                name,
+                enabled,
+                matcher,
+                intercept_request,
+                intercept_response,
+                timeout_secs: None,
+                on_timeout: None,
+            });
+            report.breakpoints_imported += 1;
+            seq += 1;
+        }
+    }
+}
+
+fn parse_throttling_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "toolEnabled").or_else(|| child_bool(node, "enabled")) {
+        cfg.throttle.enabled = enabled;
+    }
+    if let Some(only_sel) = child_bool(node, "onlySelectedHosts") {
+        cfg.throttle.only_selected_hosts = only_sel;
+    }
+    let down = child_text(node, "bandwidthDown").and_then(|s| s.parse::<u64>().ok());
+    let up = child_text(node, "bandwidthUp").and_then(|s| s.parse::<u64>().ok());
+    let latency = child_text(node, "roundTrip")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    if down.is_some() || up.is_some() || latency > 0 {
+        cfg.throttle.default_profile = ThrottleProfile {
+            preset: ThrottlePreset::Custom,
+            downlink_kbps: down,
+            uplink_kbps: up,
+            latency_ms: latency,
+            jitter_ms: 0,
+        };
+    }
+    for child in node.children().filter(|n| n.is_element()) {
+        if child.tag_name().name() != "hosts" {
+            continue;
+        }
+        for loc_node in child.children().filter(|n| n.is_element()) {
+            if let Some(loc) = parse_location_node(loc_node) {
+                cfg.throttle.selected_hosts.push(loc);
+                report.throttle_hosts_imported += 1;
+            }
+        }
     }
 }
 
