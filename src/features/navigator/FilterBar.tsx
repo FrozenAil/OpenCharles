@@ -170,6 +170,43 @@ export const FilterBar: React.FC = () => {
         MITM
       </Chip>
 
+      <Chip
+        tone={viewportQuery.filterText === "grpc" ? "ok" : "neutral"}
+        active={viewportQuery.filterText === "grpc"}
+        onClick={() => {
+          const next = viewportQuery.filterText === "grpc" ? "" : "grpc";
+          setText(next);
+          void updateViewportQuery({ filterText: next || null, offset: 0 });
+        }}
+      >
+        gRPC
+      </Chip>
+
+      <Chip
+        tone={viewportQuery.filterText === "/ws" ? "accent" : "neutral"}
+        active={viewportQuery.filterText === "/ws"}
+        onClick={() => {
+          const next = viewportQuery.filterText === "/ws" ? "" : "/ws";
+          setText(next);
+          void updateViewportQuery({ filterText: next || null, offset: 0 });
+        }}
+      >
+        WS
+      </Chip>
+
+      <Chip
+        tone={viewportQuery.state === "paused" ? "warn" : "neutral"}
+        active={viewportQuery.state === "paused"}
+        onClick={() =>
+          void updateViewportQuery({
+            state: viewportQuery.state === "paused" ? null : "paused",
+            offset: 0,
+          })
+        }
+      >
+        Paused
+      </Chip>
+
       <span
         className="tabular"
         style={{

@@ -5,18 +5,23 @@ use och_ai::{
     NormalizedPrompt, PromptDiffReport, ReassembledToolCall, ToolSpecSummary,
 };
 use och_core::{
-    BlobHandle, FlowDetail, FlowState, FlowSummary, HeaderPair, ProcessInfo, SortField, SortOrder,
-    TimingMetrics, TlsMetadata, ViewportQuery,
+    BlobHandle, FlowDetail, FlowState, FlowSummary, HeaderPair, ProcessInfo, ROW_FLAG_IS_GRPC,
+    ROW_FLAG_IS_THROTTLED, ROW_FLAG_IS_WEBSOCKET, SortField, SortOrder, TimingMetrics, TlsMetadata,
+    ViewportQuery,
 };
 use och_host::{
-    CaTrustInfo, ComposeDraft, ComposeHeader, McpClientSnippets, ProxyCaptureMode, RepeatSummary,
-    SessionExportFormat, SessionExportReport, SessionExportScope, SessionImportReport,
+    BreakpointBodyMode, BreakpointEdit, BreakpointPhase, CaTrustInfo, ComposeDraft, ComposeHeader,
+    ConnectEndStreamInfo, DecodedStatusDetail, GrpcFlowInspection, GrpcMessageFrameInfo,
+    GrpcStatusSummary, LanPairingInfo, McpClientSnippets, PendingBreakpointInfo,
+    ProtoWorkspaceConfig, ProxyCaptureMode, RepeatSummary, ScriptLogEntry, SessionExportFormat,
+    SessionExportReport, SessionExportScope, SessionImportReport, StreamFrameRecord,
     SystemProxyStatus,
 };
 use och_rules::{
-    CharlesImportReport, HeaderCondition, LocationPattern, MapLocalRule, MapRemoteRule,
-    PinnedHostInfo, RewriteAction, RewriteActionKind, RewritePhase, RewriteRule, RuleMatcher,
-    RuleSetConfig, RuleTestResult, RuleToolKind, SslDecision, SslProxyingConfig, TextMatch,
+    BreakpointRule, BreakpointTimeoutAction, CharlesImportReport, HeaderCondition, LocationPattern,
+    MapLocalRule, MapRemoteRule, PinnedHostInfo, RewriteAction, RewriteActionKind, RewritePhase,
+    RewriteRule, RuleMatcher, RuleSetConfig, RuleTestResult, RuleToolKind, ScriptRule, SslDecision,
+    SslProxyingConfig, TextMatch, ThrottleConfig, ThrottlePreset, ThrottleProfile, ThrottleRule,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -30,6 +35,7 @@ pub enum FlowStateDto {
     Tunneled,
     Blocked,
     Failed,
+    Paused,
 }
 
 impl From<FlowState> for FlowStateDto {
@@ -45,15 +51,16 @@ impl From<FlowState> for FlowStateDto {
     }
 }
 
-impl From<FlowStateDto> for FlowState {
-    fn from(s: FlowStateDto) -> Self {
-        match s {
-            FlowStateDto::Pending => Self::Pending,
-            FlowStateDto::Streaming => Self::Streaming,
-            FlowStateDto::Completed => Self::Completed,
-            FlowStateDto::Tunneled => Self::Tunneled,
-            FlowStateDto::Blocked => Self::Blocked,
-            FlowStateDto::Failed => Self::Failed,
+impl FlowStateDto {
+    pub fn to_core_opt(self) -> Option<FlowState> {
+        match self {
+            Self::Pending => Some(FlowState::Pending),
+            Self::Streaming => Some(FlowState::Streaming),
+            Self::Completed => Some(FlowState::Completed),
+            Self::Tunneled => Some(FlowState::Tunneled),
+            Self::Blocked => Some(FlowState::Blocked),
+            Self::Failed => Some(FlowState::Failed),
+            Self::Paused => None,
         }
     }
 }
@@ -120,7 +127,7 @@ impl From<ViewportQueryDto> for ViewportQuery {
             method: q.method,
             status_min: q.status_min,
             status_max: q.status_max,
-            state: q.state.map(Into::into),
+            state: q.state.and_then(FlowStateDto::to_core_opt),
             focus_hosts: q.focus_hosts,
             only_ai: q.only_ai,
             only_mitm: q.only_mitm,
@@ -137,6 +144,7 @@ impl From<ViewportQueryDto> for ViewportQuery {
 pub struct HostStatusDto {
     pub listen_addr: String,
     pub recording: bool,
+    pub allow_lan: bool,
     pub system_proxy_enabled: bool,
     pub system_proxy_mode: String,
     pub watchdog_active: bool,
@@ -146,12 +154,22 @@ pub struct HostStatusDto {
     pub map_local_active_count: u32,
     pub map_remote_active_count: u32,
     pub rewrite_active_count: u32,
+    pub breakpoints_enabled: bool,
+    pub breakpoints_active_count: u32,
+    pub pending_breakpoints_count: u32,
+    pub throttle_enabled: bool,
+    pub throttle_preset: String,
+    pub throttle_label: String,
+    pub scripts_enabled: bool,
+    pub scripts_active_count: u32,
+    pub proto_loaded_files: u32,
     pub ca_trusted: bool,
     pub mcp_enabled: bool,
     pub mcp_addr: Option<String>,
     pub l1_count: u64,
     pub rss_bytes: u64,
     pub daemon_mode: String,
+    pub attached_pid: Option<u32>,
     pub data_dir: String,
 }
 
@@ -288,14 +306,27 @@ pub struct FlowSummaryDto {
     pub started_at_ms: u64,
     pub duration_ms: f64,
     pub mitm: bool,
+    pub paused: bool,
+    pub is_throttled: bool,
+    pub is_websocket: bool,
+    pub is_grpc: bool,
+    pub ai_model: Option<String>,
+    pub rule_badge: Option<String>,
+    pub process_name: Option<String>,
     pub error: Option<String>,
 }
 
 impl From<FlowSummary> for FlowSummaryDto {
     fn from(s: FlowSummary) -> Self {
+        let flags = s.computed_row_flags();
+        let state = if s.paused {
+            FlowStateDto::Paused
+        } else {
+            s.state.into()
+        };
         Self {
             id: s.id.as_u64(),
-            state: s.state.into(),
+            state,
             scheme: s.scheme,
             method: s.method,
             host: s.host,
@@ -308,6 +339,13 @@ impl From<FlowSummary> for FlowSummaryDto {
             started_at_ms: s.started_at_ms,
             duration_ms: s.duration_ms,
             mitm: s.mitm,
+            paused: s.paused,
+            is_throttled: (flags & ROW_FLAG_IS_THROTTLED) != 0,
+            is_websocket: (flags & ROW_FLAG_IS_WEBSOCKET) != 0,
+            is_grpc: (flags & ROW_FLAG_IS_GRPC) != 0,
+            ai_model: s.ai_model,
+            rule_badge: s.rule_badge,
+            process_name: s.process_name,
             error: s.error,
         }
     }
@@ -321,6 +359,7 @@ pub struct FlowDetailDto {
     pub http_version: String,
     pub request_headers: Vec<HeaderPairDto>,
     pub response_headers: Vec<HeaderPairDto>,
+    pub response_trailers: Vec<HeaderPairDto>,
     pub request_body: Option<BlobHandleDto>,
     pub response_body: Option<BlobHandleDto>,
     pub request_preview: String,
@@ -334,12 +373,14 @@ pub struct FlowDetailDto {
 
 impl FlowDetailDto {
     pub fn from_detail(detail: FlowDetail, ai_provider: Option<String>, rule_badge: Option<String>) -> Self {
+        let merged_badge = rule_badge.or_else(|| detail.summary.rule_badge.clone());
         Self {
             summary: detail.summary.into(),
             url: detail.url,
             http_version: detail.http_version,
             request_headers: detail.request_headers.into_iter().map(Into::into).collect(),
             response_headers: detail.response_headers.into_iter().map(Into::into).collect(),
+            response_trailers: detail.response_trailers.into_iter().map(Into::into).collect(),
             request_body: detail.request_body.map(Into::into),
             response_body: detail.response_body.map(Into::into),
             request_preview: detail.request_preview,
@@ -348,7 +389,7 @@ impl FlowDetailDto {
             tls: detail.tls.map(Into::into),
             process: detail.process.map(Into::into),
             ai_provider,
-            rule_badge,
+            rule_badge: merged_badge,
         }
     }
 }
@@ -476,6 +517,9 @@ pub enum RuleToolKindDto {
     MapLocal,
     MapRemote,
     Rewrite,
+    Breakpoints,
+    Throttle,
+    Scripts,
 }
 
 impl From<RuleToolKindDto> for RuleToolKind {
@@ -484,6 +528,9 @@ impl From<RuleToolKindDto> for RuleToolKind {
             RuleToolKindDto::MapLocal => Self::MapLocal,
             RuleToolKindDto::MapRemote => Self::MapRemote,
             RuleToolKindDto::Rewrite => Self::Rewrite,
+            RuleToolKindDto::Breakpoints => Self::Breakpoints,
+            RuleToolKindDto::Throttle => Self::Throttle,
+            RuleToolKindDto::Scripts => Self::Scripts,
         }
     }
 }
@@ -931,6 +978,13 @@ pub struct RuleSetDto {
     pub map_local: Vec<MapLocalRuleDto>,
     pub map_remote: Vec<MapRemoteRuleDto>,
     pub rewrite: Vec<RewriteRuleDto>,
+    pub breakpoints_enabled: bool,
+    pub breakpoint_default_timeout_secs: u32,
+    pub breakpoint_default_timeout_action: BreakpointTimeoutActionDto,
+    pub breakpoints: Vec<BreakpointRuleDto>,
+    pub throttle: ThrottleConfigDto,
+    pub scripts_enabled: bool,
+    pub scripts: Vec<ScriptRuleDto>,
 }
 
 impl From<RuleSetConfig> for RuleSetDto {
@@ -942,6 +996,13 @@ impl From<RuleSetConfig> for RuleSetDto {
             map_local: c.map_local.into_iter().map(Into::into).collect(),
             map_remote: c.map_remote.into_iter().map(Into::into).collect(),
             rewrite: c.rewrite.into_iter().map(Into::into).collect(),
+            breakpoints_enabled: c.breakpoints_enabled,
+            breakpoint_default_timeout_secs: c.breakpoint_default_timeout_secs,
+            breakpoint_default_timeout_action: c.breakpoint_default_timeout_action.into(),
+            breakpoints: c.breakpoints.into_iter().map(Into::into).collect(),
+            throttle: c.throttle.into(),
+            scripts_enabled: c.scripts_enabled,
+            scripts: c.scripts.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -987,6 +1048,8 @@ pub struct RuleImportReportDto {
     pub map_remote_imported: u32,
     pub rewrite_sets_imported: u32,
     pub rewrite_actions_imported: u32,
+    pub breakpoints_imported: u32,
+    pub throttle_hosts_imported: u32,
     pub warnings: Vec<String>,
 }
 
@@ -999,6 +1062,8 @@ impl From<CharlesImportReport> for RuleImportReportDto {
             map_remote_imported: r.map_remote_imported as u32,
             rewrite_sets_imported: r.rewrite_sets_imported as u32,
             rewrite_actions_imported: r.rewrite_actions_imported as u32,
+            breakpoints_imported: r.breakpoints_imported as u32,
+            throttle_hosts_imported: r.throttle_hosts_imported as u32,
             warnings: r.warnings,
         }
     }
@@ -1467,6 +1532,662 @@ impl From<SessionImportReport> for SessionImportReportDto {
         Self {
             imported_count: r.imported_count as u32,
             warnings: r.warnings,
+        }
+    }
+}
+
+// =========================================================================
+// Phase 2 DTOs (Breakpoints, Throttle, gRPC/Proto, WS Frames, Scripts, LAN)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakpointTimeoutActionDto {
+    AutoContinue,
+    Abort,
+}
+
+impl From<BreakpointTimeoutAction> for BreakpointTimeoutActionDto {
+    fn from(a: BreakpointTimeoutAction) -> Self {
+        match a {
+            BreakpointTimeoutAction::AutoContinue => Self::AutoContinue,
+            BreakpointTimeoutAction::Abort => Self::Abort,
+        }
+    }
+}
+
+impl From<BreakpointTimeoutActionDto> for BreakpointTimeoutAction {
+    fn from(a: BreakpointTimeoutActionDto) -> Self {
+        match a {
+            BreakpointTimeoutActionDto::AutoContinue => Self::AutoContinue,
+            BreakpointTimeoutActionDto::Abort => Self::Abort,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakpointRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: RuleMatcherDto,
+    pub intercept_request: bool,
+    pub intercept_response: bool,
+    pub timeout_secs: Option<u32>,
+    pub on_timeout: Option<BreakpointTimeoutActionDto>,
+}
+
+impl From<BreakpointRule> for BreakpointRuleDto {
+    fn from(r: BreakpointRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            intercept_request: r.intercept_request,
+            intercept_response: r.intercept_response,
+            timeout_secs: r.timeout_secs,
+            on_timeout: r.on_timeout.map(Into::into),
+        }
+    }
+}
+
+impl From<BreakpointRuleDto> for BreakpointRule {
+    fn from(r: BreakpointRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            intercept_request: r.intercept_request,
+            intercept_response: r.intercept_response,
+            timeout_secs: r.timeout_secs,
+            on_timeout: r.on_timeout.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakpointPhaseDto {
+    Request,
+    Response,
+}
+
+impl From<BreakpointPhase> for BreakpointPhaseDto {
+    fn from(p: BreakpointPhase) -> Self {
+        match p {
+            BreakpointPhase::Request => Self::Request,
+            BreakpointPhase::Response => Self::Response,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum BreakpointBodyModeDto {
+    FullEditable,
+    StreamingHeadersOnly,
+    OversizeHeadersOnly { declared_bytes: u64 },
+    PrefixReadOnlyHeadersEditable { prefix_bytes: u64 },
+}
+
+impl From<BreakpointBodyMode> for BreakpointBodyModeDto {
+    fn from(m: BreakpointBodyMode) -> Self {
+        match m {
+            BreakpointBodyMode::FullEditable => Self::FullEditable,
+            BreakpointBodyMode::StreamingHeadersOnly => Self::StreamingHeadersOnly,
+            BreakpointBodyMode::OversizeHeadersOnly { declared_bytes } => {
+                Self::OversizeHeadersOnly { declared_bytes }
+            }
+            BreakpointBodyMode::PrefixReadOnlyHeadersEditable { prefix_bytes } => {
+                Self::PrefixReadOnlyHeadersEditable {
+                    prefix_bytes: prefix_bytes as u64,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingBreakpointDto {
+    pub hit_id: u64,
+    pub flow_id: u64,
+    pub rule_id: String,
+    pub rule_name: String,
+    pub phase: BreakpointPhaseDto,
+    pub body_mode: BreakpointBodyModeDto,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub method: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub query: String,
+    pub status: Option<u16>,
+    pub headers: Vec<HeaderPairDto>,
+    pub body_text: Option<String>,
+    pub body_b64: Option<String>,
+    pub body_is_utf8: bool,
+}
+
+impl From<PendingBreakpointInfo> for PendingBreakpointDto {
+    fn from(p: PendingBreakpointInfo) -> Self {
+        Self {
+            hit_id: p.hit_id,
+            flow_id: p.flow_id,
+            rule_id: p.rule_id,
+            rule_name: p.rule_name,
+            phase: p.phase.into(),
+            body_mode: p.body_mode.into(),
+            created_at_ms: p.created_at_ms,
+            expires_at_ms: p.expires_at_ms,
+            method: p.method,
+            scheme: p.scheme,
+            host: p.host,
+            port: p.port,
+            path: p.path,
+            query: p.query,
+            status: p.status,
+            headers: p.headers.into_iter().map(Into::into).collect(),
+            body_text: p.body_text,
+            body_b64: p.body_b64,
+            body_is_utf8: p.body_is_utf8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakpointPendingListDto {
+    pub pending: Vec<PendingBreakpointDto>,
+    pub overflow_bypassed: u64,
+    pub timed_out: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakpointEditDto {
+    pub method: Option<String>,
+    pub scheme: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+    pub query: Option<String>,
+    pub status: Option<u16>,
+    pub replace_headers: Option<Vec<HeaderPairDto>>,
+    pub patch_headers: Option<Vec<HeaderPairDto>>,
+    pub remove_headers: Vec<String>,
+    pub body_text: Option<String>,
+    pub body_b64: Option<String>,
+}
+
+impl From<BreakpointEditDto> for BreakpointEdit {
+    fn from(e: BreakpointEditDto) -> Self {
+        Self {
+            method: e.method,
+            scheme: e.scheme,
+            host: e.host,
+            port: e.port,
+            path: e.path,
+            query: e.query,
+            status: e.status,
+            replace_headers: e
+                .replace_headers
+                .map(|list| list.into_iter().map(Into::into).collect()),
+            patch_headers: e
+                .patch_headers
+                .map(|list| list.into_iter().map(Into::into).collect()),
+            remove_headers: e.remove_headers,
+            body_text: e.body_text,
+            body_b64: e.body_b64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ThrottlePresetDto {
+    ThreeG,
+    SlowFourG,
+    FastFourG,
+    HighLatency,
+    Custom,
+}
+
+impl From<ThrottlePreset> for ThrottlePresetDto {
+    fn from(p: ThrottlePreset) -> Self {
+        match p {
+            ThrottlePreset::ThreeG => Self::ThreeG,
+            ThrottlePreset::SlowFourG => Self::SlowFourG,
+            ThrottlePreset::FastFourG => Self::FastFourG,
+            ThrottlePreset::HighLatency => Self::HighLatency,
+            ThrottlePreset::Custom => Self::Custom,
+        }
+    }
+}
+
+impl From<ThrottlePresetDto> for ThrottlePreset {
+    fn from(p: ThrottlePresetDto) -> Self {
+        match p {
+            ThrottlePresetDto::ThreeG => Self::ThreeG,
+            ThrottlePresetDto::SlowFourG => Self::SlowFourG,
+            ThrottlePresetDto::FastFourG => Self::FastFourG,
+            ThrottlePresetDto::HighLatency => Self::HighLatency,
+            ThrottlePresetDto::Custom => Self::Custom,
+        }
+    }
+}
+
+pub fn format_throttle_preset_slug(p: ThrottlePreset) -> &'static str {
+    match p {
+        ThrottlePreset::ThreeG => "threeG",
+        ThrottlePreset::SlowFourG => "slowFourG",
+        ThrottlePreset::FastFourG => "fastFourG",
+        ThrottlePreset::HighLatency => "highLatency",
+        ThrottlePreset::Custom => "custom",
+    }
+}
+
+pub fn format_throttle_label(cfg: &ThrottleConfig) -> String {
+    if !cfg.enabled {
+        return "Off".to_string();
+    }
+    match cfg.default_profile.preset {
+        ThrottlePreset::ThreeG => "3G".to_string(),
+        ThrottlePreset::SlowFourG => "Slow 4G".to_string(),
+        ThrottlePreset::FastFourG => "Fast 4G".to_string(),
+        ThrottlePreset::HighLatency => "High Latency".to_string(),
+        ThrottlePreset::Custom => "Custom".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThrottleProfileDto {
+    pub preset: ThrottlePresetDto,
+    pub downlink_kbps: Option<u64>,
+    pub uplink_kbps: Option<u64>,
+    pub latency_ms: u32,
+    pub jitter_ms: u32,
+}
+
+impl From<ThrottleProfile> for ThrottleProfileDto {
+    fn from(p: ThrottleProfile) -> Self {
+        Self {
+            preset: p.preset.into(),
+            downlink_kbps: p.downlink_kbps,
+            uplink_kbps: p.uplink_kbps,
+            latency_ms: p.latency_ms,
+            jitter_ms: p.jitter_ms,
+        }
+    }
+}
+
+impl From<ThrottleProfileDto> for ThrottleProfile {
+    fn from(p: ThrottleProfileDto) -> Self {
+        Self {
+            preset: p.preset.into(),
+            downlink_kbps: p.downlink_kbps,
+            uplink_kbps: p.uplink_kbps,
+            latency_ms: p.latency_ms,
+            jitter_ms: p.jitter_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThrottleRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub hosts: Vec<HostPortPatternDto>,
+    pub profile: ThrottleProfileDto,
+}
+
+impl From<ThrottleRule> for ThrottleRuleDto {
+    fn from(r: ThrottleRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            hosts: r.hosts.into_iter().map(Into::into).collect(),
+            profile: r.profile.into(),
+        }
+    }
+}
+
+impl From<ThrottleRuleDto> for ThrottleRule {
+    fn from(r: ThrottleRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            hosts: r.hosts.into_iter().map(Into::into).collect(),
+            profile: r.profile.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThrottleConfigDto {
+    pub enabled: bool,
+    pub default_profile: ThrottleProfileDto,
+    pub only_selected_hosts: bool,
+    pub selected_hosts: Vec<HostPortPatternDto>,
+    pub rules: Vec<ThrottleRuleDto>,
+}
+
+impl From<ThrottleConfig> for ThrottleConfigDto {
+    fn from(c: ThrottleConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            default_profile: c.default_profile.into(),
+            only_selected_hosts: c.only_selected_hosts,
+            selected_hosts: c.selected_hosts.into_iter().map(Into::into).collect(),
+            rules: c.rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ThrottleConfigDto> for ThrottleConfig {
+    fn from(c: ThrottleConfigDto) -> Self {
+        Self {
+            enabled: c.enabled,
+            default_profile: c.default_profile.into(),
+            only_selected_hosts: c.only_selected_hosts,
+            selected_hosts: c.selected_hosts.into_iter().map(Into::into).collect(),
+            rules: c.rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtoWorkspaceDto {
+    pub roots: Vec<String>,
+    pub files: Vec<String>,
+}
+
+impl From<ProtoWorkspaceConfig> for ProtoWorkspaceDto {
+    fn from(c: ProtoWorkspaceConfig) -> Self {
+        Self {
+            roots: c.roots.into_iter().map(|p| p.display().to_string()).collect(),
+            files: c.files.into_iter().map(|p| p.display().to_string()).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtoStatusDto {
+    pub config: ProtoWorkspaceDto,
+    pub loaded_files: u32,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GrpcMessageFrameDto {
+    pub index: u32,
+    pub direction: String,
+    pub decode_tier: String,
+    pub message_type: Option<String>,
+    pub compressed: bool,
+    pub raw_len: u64,
+    pub json_text: String,
+}
+
+impl From<GrpcMessageFrameInfo> for GrpcMessageFrameDto {
+    fn from(f: GrpcMessageFrameInfo) -> Self {
+        Self {
+            index: f.index,
+            direction: f.direction,
+            decode_tier: f.decode_tier,
+            message_type: f.message_type,
+            compressed: f.compressed,
+            raw_len: f.raw_len,
+            json_text: f.json_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GrpcStatusDetailDto {
+    pub type_url: String,
+    pub decode_tier: String,
+    pub json_text: String,
+}
+
+impl From<DecodedStatusDetail> for GrpcStatusDetailDto {
+    fn from(d: DecodedStatusDetail) -> Self {
+        let json_text =
+            serde_json::to_string_pretty(&d.value).unwrap_or_else(|_| d.value.to_string());
+        Self {
+            type_url: d.type_url,
+            decode_tier: d.decode_tier,
+            json_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GrpcStatusSummaryDto {
+    pub code: i32,
+    pub code_name: String,
+    pub message: Option<String>,
+    pub trailers_only: bool,
+    pub details: Vec<GrpcStatusDetailDto>,
+}
+
+impl From<GrpcStatusSummary> for GrpcStatusSummaryDto {
+    fn from(s: GrpcStatusSummary) -> Self {
+        Self {
+            code: s.code,
+            code_name: s.code_name,
+            message: s.message,
+            trailers_only: s.trailers_only,
+            details: s.details.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectEndStreamDto {
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub metadata_json: String,
+}
+
+impl From<ConnectEndStreamInfo> for ConnectEndStreamDto {
+    fn from(c: ConnectEndStreamInfo) -> Self {
+        Self {
+            error_code: c.error_code,
+            error_message: c.error_message,
+            metadata_json: c.metadata_json,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GrpcFlowInspectionDto {
+    pub flow_id: u64,
+    pub protocol: String,
+    pub service_method: String,
+    pub decode_tier: String,
+    pub request_frames: Vec<GrpcMessageFrameDto>,
+    pub response_frames: Vec<GrpcMessageFrameDto>,
+    pub response_trailers: Vec<HeaderPairDto>,
+    pub status_summary: Option<GrpcStatusSummaryDto>,
+    pub connect_end_stream: Option<ConnectEndStreamDto>,
+    pub proto_loaded_files: u32,
+}
+
+impl From<GrpcFlowInspection> for GrpcFlowInspectionDto {
+    fn from(g: GrpcFlowInspection) -> Self {
+        Self {
+            flow_id: g.flow_id,
+            protocol: g.protocol,
+            service_method: g.service_method,
+            decode_tier: g.decode_tier,
+            request_frames: g.request_frames.into_iter().map(Into::into).collect(),
+            response_frames: g.response_frames.into_iter().map(Into::into).collect(),
+            response_trailers: g.response_trailers.into_iter().map(Into::into).collect(),
+            status_summary: g.status_summary.map(Into::into),
+            connect_end_stream: g.connect_end_stream.map(Into::into),
+            proto_loaded_files: g.proto_loaded_files,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamFrameDto {
+    pub index: u64,
+    pub direction: String,
+    pub kind: String,
+    pub timestamp_ms: u64,
+    pub delta_ms: u64,
+    pub raw_len: u64,
+    pub truncated: bool,
+    pub preview: String,
+    pub close_code: Option<u16>,
+    pub close_reason: Option<String>,
+}
+
+impl From<StreamFrameRecord> for StreamFrameDto {
+    fn from(r: StreamFrameRecord) -> Self {
+        let direction = match r.direction {
+            och_core::Direction::ClientToServer => "send",
+            och_core::Direction::ServerToClient => "recv",
+        }
+        .to_string();
+        Self {
+            index: r.index,
+            direction,
+            kind: r.kind,
+            timestamp_ms: r.timestamp_ms,
+            delta_ms: r.delta_ms,
+            raw_len: r.raw_len as u64,
+            truncated: r.truncated,
+            preview: r.preview,
+            close_code: r.close_code,
+            close_reason: r.close_reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamFramePageDto {
+    pub total: u64,
+    pub offset: u64,
+    pub frames: Vec<StreamFrameDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: RuleMatcherDto,
+    pub phase: RewritePhaseDto,
+    pub include_body: bool,
+    pub timeout_ms: u32,
+    pub fail_open: bool,
+    pub code: String,
+}
+
+impl From<ScriptRule> for ScriptRuleDto {
+    fn from(r: ScriptRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            phase: r.phase.into(),
+            include_body: r.include_body,
+            timeout_ms: r.timeout_ms,
+            fail_open: r.fail_open,
+            code: r.code,
+        }
+    }
+}
+
+impl From<ScriptRuleDto> for ScriptRule {
+    fn from(r: ScriptRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            phase: r.phase.into(),
+            include_body: r.include_body,
+            timeout_ms: r.timeout_ms.clamp(10, 2_000),
+            fail_open: r.fail_open,
+            code: r.code,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptLogEntryDto {
+    pub rule_id: String,
+    pub flow_id: u64,
+    pub level: String,
+    pub message: String,
+    pub timestamp_ms: u64,
+}
+
+impl From<ScriptLogEntry> for ScriptLogEntryDto {
+    fn from(e: ScriptLogEntry) -> Self {
+        Self {
+            rule_id: e.rule_id,
+            flow_id: e.flow_id,
+            level: e.level,
+            message: e.message,
+            timestamp_ms: e.timestamp_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPairingStatusDto {
+    pub allow_lan: bool,
+    pub listen_addr: String,
+    pub proxy_port: u16,
+    pub lan_ipv4s: Vec<String>,
+    pub selected_lan_ip: String,
+    pub pair_url: String,
+    pub ssl_pem_url: String,
+    pub ios_mobileconfig_url: String,
+    pub sha256_fingerprint: String,
+}
+
+impl From<LanPairingInfo> for LanPairingStatusDto {
+    fn from(info: LanPairingInfo) -> Self {
+        Self {
+            allow_lan: info.allow_lan,
+            listen_addr: info.listen_addr,
+            proxy_port: info.proxy_port,
+            lan_ipv4s: info.lan_ipv4s,
+            selected_lan_ip: info.selected_lan_ip,
+            pair_url: info.pair_url,
+            ssl_pem_url: info.ssl_pem_url,
+            ios_mobileconfig_url: info.ios_mobileconfig_url,
+            sha256_fingerprint: info.sha256_fingerprint,
         }
     }
 }

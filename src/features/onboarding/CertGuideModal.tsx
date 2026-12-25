@@ -1,6 +1,6 @@
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import React, { useEffect, useState } from "react";
-import type { CaTrustStatusDto } from "../../bindings";
+import type { CaTrustStatusDto, LanPairingStatusDto } from "../../bindings";
 import { isTauriRuntime } from "../../platform/blobUrl";
 import { copyText, ipc } from "../../platform/ipc";
 import { useSessionStore } from "../../platform/sessionStore";
@@ -23,26 +23,44 @@ export const CertGuideModal: React.FC = () => {
   const activeModal = useSessionStore((s) => s.activeModal);
   const hostStatus = useSessionStore((s) => s.hostStatus);
   const closeModal = useSessionStore((s) => s.closeModal);
+  const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
   const showToast = useSessionStore((s) => s.showToast);
 
   const open = activeModal === "cert-guide";
   const [tab, setTab] = useState<"local" | "mobile">("local");
   const [info, setInfo] = useState<CaTrustStatusDto | null>(null);
+  const [pairing, setPairing] = useState<LanPairingStatusDto | null>(null);
+  const [selectedIp, setSelectedIp] = useState<string>("");
 
   useEffect(() => {
     if (!open) {
       return;
     }
     let active = true;
-    void ipc.caTrustStatus().then((res) => {
-      if (active) {
-        setInfo(res);
+    void Promise.all([ipc.caTrustStatus(), ipc.lanPairingStatus()]).then(([caRes, pairRes]) => {
+      if (!active) {
+        return;
       }
+      setInfo(caRes);
+      setPairing(pairRes);
+      setSelectedIp(pairRes.selectedLanIp);
     });
     return () => {
       active = false;
     };
   }, [open]);
+
+  const toggleLan = async (next: boolean): Promise<void> => {
+    try {
+      const updated = await ipc.setLanAccess(next);
+      setPairing(updated);
+      setSelectedIp(updated.selectedLanIp);
+      await refreshHostMetadata();
+      showToast(next ? `LAN Access ON (${updated.listenAddr})` : "LAN Access OFF (127.0.0.1)");
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const exportPem = async (): Promise<void> => {
     if (!isTauriRuntime()) {
@@ -59,14 +77,15 @@ export const CertGuideModal: React.FC = () => {
     }
   };
 
-  const proxyPort = hostStatus?.listenAddr.split(":")[1] ?? "8888";
-  const lanIp = info?.lanIpv4s[0] ?? "192.168.1.25";
+  const proxyPort = pairing?.proxyPort ?? Number(hostStatus?.listenAddr.split(":")[1] ?? "8888");
+  const lanIp = selectedIp || pairing?.selectedLanIp || info?.lanIpv4s[0] || "192.168.1.25";
+  const qrPairUrl = `http://${lanIp}:${proxyPort}/pair`;
 
   return (
     <Dialog
       open={open}
       title="Root CA Certificate & Mobile Pairing"
-      width={660}
+      width={680}
       onClose={closeModal}
       footer={
         <>
@@ -79,7 +98,7 @@ export const CertGuideModal: React.FC = () => {
         </>
       }
     >
-      <div className={styles.stack}>
+      <div className={styles.stack} data-testid="cert-guide-modal">
         <Tabs
           items={[
             { id: "local", label: "Local Machine" },
@@ -150,13 +169,55 @@ export const CertGuideModal: React.FC = () => {
 
         {tab === "mobile" ? (
           <div className={styles.stack}>
+            <div
+              className={styles.snippetBox}
+              style={{ justifyContent: "space-between", alignItems: "center" }}
+            >
+              <label
+                style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={pairing?.allowLan ?? false}
+                  onChange={(e) => void toggleLan(e.target.checked)}
+                  data-testid="lan-access-toggle"
+                />
+                <span>
+                  <strong>Allow LAN Connections</strong> ({pairing?.listenAddr ?? "127.0.0.1:8888"})
+                </span>
+              </label>
+              {(pairing?.lanIpv4s.length ?? 0) > 1 ? (
+                <select
+                  value={lanIp}
+                  onChange={(e) => setSelectedIp(e.target.value)}
+                  style={{ fontSize: "var(--och-fs-xs)" }}
+                >
+                  {pairing?.lanIpv4s.map((ip) => (
+                    <option key={ip} value={ip}>
+                      {ip}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+
             <div className={styles.mobileGrid}>
-              <QrCodeSvg value="http://chls.pro/ssl" size={140} />
+              <div data-testid="pair-qr-code">
+                <QrCodeSvg value={qrPairUrl} size={148} />
+              </div>
               <div className={styles.stack}>
                 <div className={styles.snippetBox}>
-                  <span>
-                    HTTP Proxy: {lanIp} : {proxyPort}
+                  <span data-testid="pair-url-text">
+                    Pair URL: <strong className="mono">{qrPairUrl}</strong>
                   </span>
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      void copyText(qrPairUrl).then(() => showToast("Copied /pair URL"))
+                    }
+                  >
+                    Copy
+                  </Button>
                 </div>
                 <ol className={styles.stepList}>
                   <li>
@@ -167,20 +228,25 @@ export const CertGuideModal: React.FC = () => {
                     .
                   </li>
                   <li>
-                    Open <code className="mono">http://chls.pro/ssl</code> (or{" "}
-                    <code className="mono">http://och.local/ssl</code>) in Safari / Chrome to
-                    download the Root CA profile.
+                    Scan the QR code to open <code className="mono">{qrPairUrl}</code> — download{" "}
+                    <code className="mono">/ios.mobileconfig</code> (iOS profile) or{" "}
+                    <code className="mono">/ssl</code> (PEM certificate).
                   </li>
                   <li>
-                    <strong>iOS:</strong> Install the downloaded profile, then enable full trust
-                    under <em>Settings → General → About → Certificate Trust Settings</em>.
+                    <strong>iOS:</strong> Install the profile, then enable full trust under{" "}
+                    <em>Settings → General → About → Certificate Trust Settings</em>.
                   </li>
                 </ol>
+                {pairing ? (
+                  <div style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
+                    CA SHA-256: <span className="mono">{pairing.sha256Fingerprint}</span>
+                  </div>
+                ) : null}
               </div>
             </div>
 
             <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-              Android network_security_config.xml
+              Android 7+ network_security_config.xml
             </strong>
             <div className={styles.snippetBox}>
               <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>{ANDROID_NSC_XML}</pre>
@@ -189,6 +255,7 @@ export const CertGuideModal: React.FC = () => {
                 onClick={() =>
                   void copyText(ANDROID_NSC_XML).then(() => showToast("Copied Android XML"))
                 }
+                data-testid="copy-android-nsc-btn"
               >
                 Copy
               </Button>

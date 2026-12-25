@@ -173,6 +173,68 @@
   font-size: var(--och-fs-xs);
 }
 
+.badgePaused {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--och-badge-paused-bg);
+  color: var(--och-badge-paused);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+}
+
+.badgeThrottled {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--och-badge-throttled-bg);
+  color: var(--och-badge-throttled);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+}
+
+.badgeGrpc {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--och-badge-grpc-bg);
+  color: var(--och-badge-grpc);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+}
+
+.badgeWs {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--och-badge-ws-bg);
+  color: var(--och-badge-ws);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+}
+
+.badgeProcess {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--och-badge-proc-bg);
+  color: var(--och-badge-proc);
+  font-size: var(--och-fs-xs);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .treeRow {
   position: absolute;
   left: 0;

@@ -203,4 +203,78 @@ describe("OCHV v1 binary frame decoder", () => {
     expect(frame.rows[0]?.ruleBadge).toBe("Rewrite");
     expect(frame.rows[0]?.processName).toBe("claude");
   });
+
+  it("decodes paused state tag 6, isThrottled flag 0x40, gRPC/WS flags, and busts rowCache on mutation", () => {
+    const session = new OchvDecoderSession();
+    const base = {
+      id: 99,
+      state: "paused" as const,
+      rowFlags: 0x01 | 0x04 | 0x10 | 0x20 | 0x40,
+      mitm: true,
+      port: 443,
+      status: null,
+      scheme: "https",
+      method: "POST",
+      host: "grpc.internal",
+      path: "/demo.v1.Greeter/SayHello",
+      contentType: "application/grpc",
+      reqBytes: 120,
+      resBytes: 0,
+      startedAtMs: 1_700_000_000_900,
+      durationMs: 10,
+      error: null,
+      ruleBadge: "Breakpoint",
+      processName: "curl (4120)",
+    };
+    const f1 = session.decode(
+      encodeOchvFrame({
+        revision: 1,
+        totalFlows: 1,
+        matchedFlows: 1,
+        otherHostsCount: 0,
+        offset: 0,
+        hostTree: [],
+        includeExtV11: true,
+        rows: [base],
+      }),
+    );
+    expect(f1.rows[0]?.state).toBe("paused");
+    expect(f1.rows[0]?.stateTag).toBe(6);
+    expect(f1.rows[0]?.isThrottled).toBe(true);
+    expect(f1.rows[0]?.isGrpc).toBe(true);
+    expect(f1.rows[0]?.isWebSocket).toBe(true);
+    expect(f1.rows[0]?.processName).toBe("curl (4120)");
+
+    // Rewrite/Script mutation changing path or processName MUST invalidate rowCache!
+    const f2 = session.decode(
+      encodeOchvFrame({
+        revision: 2,
+        totalFlows: 1,
+        matchedFlows: 1,
+        otherHostsCount: 0,
+        offset: 0,
+        hostTree: [],
+        includeExtV11: true,
+        rows: [{ ...base, path: "/demo.v2.Greeter/SayHello" }],
+      }),
+    );
+    expect(f2.reusedRowCount).toBe(0);
+    expect(f2.rows[0]).not.toBe(f1.rows[0]);
+    expect(f2.rows[0]?.path).toBe("/demo.v2.Greeter/SayHello");
+
+    const f3 = session.decode(
+      encodeOchvFrame({
+        revision: 3,
+        totalFlows: 1,
+        matchedFlows: 1,
+        otherHostsCount: 0,
+        offset: 0,
+        hostTree: [],
+        includeExtV11: true,
+        rows: [{ ...base, path: "/demo.v2.Greeter/SayHello", processName: "node (9912)" }],
+      }),
+    );
+    expect(f3.reusedRowCount).toBe(0);
+    expect(f3.rows[0]?.processName).toBe("node (9912)");
+  });
 });

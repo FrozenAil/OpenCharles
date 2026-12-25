@@ -3,7 +3,7 @@ use och_core::{BodyPart, FlowId};
 use percent_encoding::percent_decode_str;
 use tauri::{Manager, UriSchemeContext, UriSchemeResponder};
 
-use crate::state::DesktopHostState;
+use crate::state::{DesktopHostState, HostBackend};
 
 const SANDBOX_CSP: &str = "sandbox; default-src 'none'";
 const EXPOSED_HEADERS: &str =
@@ -15,16 +15,24 @@ pub fn handle(
     responder: UriSchemeResponder,
 ) {
     let state = ctx.app_handle().state::<DesktopHostState>();
-    let host_arc = state.host_arc();
+    let backend = state.backend();
     tauri::async_runtime::spawn(async move {
-        let resp = serve_blob_request(host_arc, &request).await;
+        let resp = serve_blob_request_backend(backend, &request).await;
         responder.respond(resp);
     });
 }
 
-/// Pure testable HTTP request handler backing the `och-blob://` custom protocol.
+/// Pure testable HTTP request handler backing `och-blob://` for Embedded hosts.
 pub async fn serve_blob_request(
     host_arc: std::sync::Arc<tokio::sync::RwLock<Option<och_host::OpenCharlesHost>>>,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    serve_blob_request_backend(HostBackend::Embedded(host_arc), request).await
+}
+
+/// Dual-mode HTTP request handler backing `och-blob://` for both Embedded and Attached backends.
+pub async fn serve_blob_request_backend(
+    backend: HostBackend,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     if request.method() == Method::OPTIONS {
@@ -40,11 +48,6 @@ pub async fn serve_blob_request(
     let path = request.uri().path().trim_start_matches('/');
     let query_map = parse_query(request.uri().query().unwrap_or(""));
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-
-    let guard = host_arc.read().await;
-    let Some(host) = guard.as_ref() else {
-        return error_response(StatusCode::SERVICE_UNAVAILABLE, "host unavailable");
-    };
 
     match segments.as_slice() {
         ["flow", flow_id_str, part_str] => {
@@ -66,10 +69,23 @@ pub async fn serve_blob_request(
                 .unwrap_or(65_536);
             let redact = query_map.get("redact").map(String::as_str) == Some("1");
 
-            match host
-                .read_flow_blob_window(FlowId(flow_id_num), part, offset, limit, redact)
-                .await
-            {
+            let win_res = match backend {
+                HostBackend::Embedded(host_arc) => {
+                    let guard = host_arc.read().await;
+                    let Some(host) = guard.as_ref() else {
+                        return error_response(StatusCode::SERVICE_UNAVAILABLE, "host unavailable");
+                    };
+                    host.read_flow_blob_window(FlowId(flow_id_num), part, offset, limit, redact)
+                        .await
+                }
+                HostBackend::Attached(client) => {
+                    client
+                        .read_flow_blob_window(FlowId(flow_id_num), part, offset, limit, redact)
+                        .await
+                }
+            };
+
+            match win_res {
                 Ok(win) => with_security_headers(
                     Response::builder()
                         .status(StatusCode::OK)
@@ -94,7 +110,20 @@ pub async fn serve_blob_request(
                 .and_then(|v| v.to_str().ok());
             let (offset, limit, is_partial) = parse_range_header(range_hdr);
 
-            match host.read_cas_blob_window(hash_hex, offset, limit) {
+            let win_res = match backend {
+                HostBackend::Embedded(host_arc) => {
+                    let guard = host_arc.read().await;
+                    let Some(host) = guard.as_ref() else {
+                        return error_response(StatusCode::SERVICE_UNAVAILABLE, "host unavailable");
+                    };
+                    host.read_cas_blob_window(hash_hex, offset, limit)
+                }
+                HostBackend::Attached(client) => {
+                    client.read_cas_blob_window(hash_hex, offset, limit).await
+                }
+            };
+
+            match win_res {
                 Ok(win) => {
                     let total = win.total_size;
                     let len = win.bytes.len() as u64;
@@ -109,7 +138,10 @@ pub async fn serve_blob_request(
                                     header::CONTENT_RANGE,
                                     format!("bytes {offset}-{end_inclusive}/{total}"),
                                 )
-                                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                                .header(
+                                    header::CACHE_CONTROL,
+                                    "public, max-age=31536000, immutable",
+                                ),
                             win.bytes.to_vec(),
                         )
                     } else {
@@ -119,7 +151,10 @@ pub async fn serve_blob_request(
                                 .header(header::CONTENT_TYPE, mime)
                                 .header(header::ACCEPT_RANGES, "bytes")
                                 .header("X-Och-Raw-Size", total.to_string())
-                                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                                .header(
+                                    header::CACHE_CONTROL,
+                                    "public, max-age=31536000, immutable",
+                                ),
                             win.bytes.to_vec(),
                         )
                     }

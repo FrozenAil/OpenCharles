@@ -1,10 +1,4 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { css } from "@codemirror/lang-css";
-import { html } from "@codemirror/lang-html";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { xml } from "@codemirror/lang-xml";
 import { HighlightStyle, foldGutter, foldKeymap, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -42,20 +36,32 @@ export function detectCodeLanguage(contentType: string | null): CodeLanguage {
   return "text";
 }
 
-function languageExtension(lang: CodeLanguage): Extension {
+async function loadLanguageExtension(lang: CodeLanguage): Promise<Extension> {
   switch (lang) {
-    case "json":
-      return json();
-    case "html":
-      return html();
-    case "xml":
-      return xml();
-    case "markdown":
-      return markdown();
-    case "javascript":
-      return javascript();
-    case "css":
-      return css();
+    case "json": {
+      const mod = await import("@codemirror/lang-json");
+      return mod.json();
+    }
+    case "html": {
+      const mod = await import("@codemirror/lang-html");
+      return mod.html();
+    }
+    case "xml": {
+      const mod = await import("@codemirror/lang-xml");
+      return mod.xml();
+    }
+    case "markdown": {
+      const mod = await import("@codemirror/lang-markdown");
+      return mod.markdown();
+    }
+    case "javascript": {
+      const mod = await import("@codemirror/lang-javascript");
+      return mod.javascript();
+    }
+    case "css": {
+      const mod = await import("@codemirror/lang-css");
+      return mod.css();
+    }
     default:
       return [];
   }
@@ -120,6 +126,7 @@ export interface CodeViewerProps {
   language?: CodeLanguage;
   readOnly?: boolean;
   onChange?: (next: string) => void;
+  extraExtensions?: Extension[];
   chunked?: ChunkPaginationProps;
   minHeight?: number;
 }
@@ -129,6 +136,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
   language = "text",
   readOnly = true,
   onChange,
+  extraExtensions,
   chunked,
   minHeight,
 }) => {
@@ -136,6 +144,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
   const viewRef = useRef<EditorView | null>(null);
   const langCompartmentRef = useRef(new Compartment());
   const readOnlyCompartmentRef = useRef(new Compartment());
+  const extraCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -156,7 +165,8 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
         highlightSelectionMatches(),
         syntaxHighlighting(ochSyntaxStyle),
         ochEditorTheme,
-        langCompartmentRef.current.of(languageExtension(language)),
+        langCompartmentRef.current.of([]),
+        extraCompartmentRef.current.of(extraExtensions ?? []),
         readOnlyCompartmentRef.current.of([
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
@@ -193,14 +203,29 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
   }, [value]);
 
   useEffect(() => {
+    let active = true;
+    void loadLanguageExtension(language).then((ext) => {
+      const view = viewRef.current;
+      if (active && view) {
+        view.dispatch({
+          effects: langCompartmentRef.current.reconfigure(ext),
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [language]);
+
+  useEffect(() => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
     view.dispatch({
-      effects: langCompartmentRef.current.reconfigure(languageExtension(language)),
+      effects: extraCompartmentRef.current.reconfigure(extraExtensions ?? []),
     });
-  }, [language]);
+  }, [extraExtensions]);
 
   useEffect(() => {
     const view = viewRef.current;

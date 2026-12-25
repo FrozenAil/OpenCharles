@@ -1,41 +1,81 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use och_core::OchError;
+use och_core::{OchError, ViewportQuery};
 use och_host::{
-    DesktopProxyCaptureManager, HostConfig, OpenCharlesHost, ProxyCaptureMode,
-    process_rss_bytes_current,
+    DesktopProxyCaptureManager, HostConfig, OpenCharlesHost, ProxyCaptureMode, RemoteDaemonClient,
+    probe_existing_daemon, process_rss_bytes_current,
 };
 use och_mcp::default_user_discovery_path;
+use och_rules::RuleSetConfig;
 use parking_lot::Mutex;
+use serde_json::json;
 use tokio::sync::{RwLock, watch};
 
-use crate::dto::{HostStatusDto, McpStatusDto};
+use crate::dto::{HostStatusDto, McpStatusDto, format_throttle_label, format_throttle_preset_slug};
 
-/// Thin desktop state wrapper holding the embedded [`OpenCharlesHost`] and safe proxy controller.
+/// Dual-mode backend routing: either an embedded `OpenCharlesHost` or an attached loopback `opencharlesd`.
+#[derive(Clone)]
+pub enum HostBackend {
+    Embedded(Arc<RwLock<Option<OpenCharlesHost>>>),
+    Attached(Arc<RemoteDaemonClient>),
+}
+
+/// Thin desktop state wrapper holding either an embedded [`OpenCharlesHost`] or an attached [`RemoteDaemonClient`].
 /// Contains zero proxy, storage, rules, or AI business logic.
 pub struct DesktopHostState {
-    host: Arc<RwLock<Option<OpenCharlesHost>>>,
+    backend: HostBackend,
     proxy_capture: Mutex<DesktopProxyCaptureManager>,
     data_dir: PathBuf,
     daemon_mode: String,
+    attached_pid: Option<u32>,
     discovery_path: PathBuf,
     quitting: AtomicBool,
     viewport_subs: Mutex<HashMap<u32, watch::Sender<bool>>>,
     active_stream_sub: Mutex<Option<watch::Sender<bool>>>,
     inflight_cancels: Mutex<HashMap<u32, watch::Sender<bool>>>,
+    attached_query: Arc<parking_lot::RwLock<ViewportQuery>>,
 }
 
 impl DesktopHostState {
     pub async fn start_from_env() -> Result<Self, OchError> {
         let data_dir = resolve_data_dir();
         let listen_addr = resolve_listen_addr();
-        let daemon_mode = detect_daemon_mode(&data_dir);
+        Self::attach_or_start(data_dir, listen_addr).await
+    }
+
+    /// Probes `<data_dir>/run/daemon.json` first; attaches if a live `opencharlesd` responds,
+    /// otherwise boots an embedded `OpenCharlesHost`.
+    pub async fn attach_or_start(data_dir: PathBuf, listen_addr: SocketAddr) -> Result<Self, OchError> {
         let discovery_path = default_user_discovery_path()
             .unwrap_or_else(|| data_dir.join("mcp-discovery.json"));
+
+        if let Some(client) = probe_existing_daemon(&data_dir).await {
+            let pid = client.pid();
+            let proxy_addr = client
+                .proxy_addr()
+                .parse::<SocketAddr>()
+                .unwrap_or(listen_addr);
+            let proxy_capture =
+                DesktopProxyCaptureManager::new(ProxyCaptureMode::DryRun, proxy_addr, data_dir.clone());
+            tracing::info!("attached to running opencharlesd PID {pid} at {}", client.control_addr());
+            return Ok(Self {
+                backend: HostBackend::Attached(Arc::new(client)),
+                proxy_capture: Mutex::new(proxy_capture),
+                data_dir,
+                daemon_mode: "attached".to_string(),
+                attached_pid: Some(pid),
+                discovery_path,
+                quitting: AtomicBool::new(false),
+                viewport_subs: Mutex::new(HashMap::new()),
+                active_stream_sub: Mutex::new(None),
+                inflight_cancels: Mutex::new(HashMap::new()),
+                attached_query: Arc::new(parking_lot::RwLock::new(ViewportQuery::default())),
+            });
+        }
 
         let host = OpenCharlesHost::start(HostConfig {
             listen_addr,
@@ -47,15 +87,17 @@ impl DesktopHostState {
         let proxy_capture = DesktopProxyCaptureManager::from_env(bound_addr, data_dir.clone());
 
         Ok(Self {
-            host: Arc::new(RwLock::new(Some(host))),
+            backend: HostBackend::Embedded(Arc::new(RwLock::new(Some(host)))),
             proxy_capture: Mutex::new(proxy_capture),
             data_dir,
-            daemon_mode,
+            daemon_mode: "embedded".to_string(),
+            attached_pid: None,
             discovery_path,
             quitting: AtomicBool::new(false),
             viewport_subs: Mutex::new(HashMap::new()),
             active_stream_sub: Mutex::new(None),
             inflight_cancels: Mutex::new(HashMap::new()),
+            attached_query: Arc::new(parking_lot::RwLock::new(ViewportQuery::default())),
         })
     }
 
@@ -72,20 +114,48 @@ impl DesktopHostState {
             DesktopProxyCaptureManager::new(ProxyCaptureMode::DryRun, bound_addr, data_dir.clone());
 
         Ok(Self {
-            host: Arc::new(RwLock::new(Some(host))),
+            backend: HostBackend::Embedded(Arc::new(RwLock::new(Some(host)))),
             proxy_capture: Mutex::new(proxy_capture),
             data_dir,
             daemon_mode: "embedded".to_string(),
+            attached_pid: None,
             discovery_path,
             quitting: AtomicBool::new(false),
             viewport_subs: Mutex::new(HashMap::new()),
             active_stream_sub: Mutex::new(None),
             inflight_cancels: Mutex::new(HashMap::new()),
+            attached_query: Arc::new(parking_lot::RwLock::new(ViewportQuery::default())),
         })
     }
 
-    pub fn host_arc(&self) -> Arc<RwLock<Option<OpenCharlesHost>>> {
-        Arc::clone(&self.host)
+    pub fn backend(&self) -> HostBackend {
+        self.backend.clone()
+    }
+
+    pub fn host_arc(&self) -> Option<Arc<RwLock<Option<OpenCharlesHost>>>> {
+        match &self.backend {
+            HostBackend::Embedded(arc) => Some(Arc::clone(arc)),
+            HostBackend::Attached(_) => None,
+        }
+    }
+
+    pub fn remote_client(&self) -> Option<Arc<RemoteDaemonClient>> {
+        match &self.backend {
+            HostBackend::Embedded(_) => None,
+            HostBackend::Attached(client) => Some(Arc::clone(client)),
+        }
+    }
+
+    pub fn attached_query_arc(&self) -> Arc<parking_lot::RwLock<ViewportQuery>> {
+        Arc::clone(&self.attached_query)
+    }
+
+    pub fn daemon_mode(&self) -> &str {
+        &self.daemon_mode
+    }
+
+    pub fn attached_pid(&self) -> Option<u32> {
+        self.attached_pid
     }
 
     pub fn proxy_capture(&self) -> &Mutex<DesktopProxyCaptureManager> {
@@ -139,73 +209,119 @@ impl DesktopHostState {
     }
 
     pub async fn status_dto(&self) -> Result<HostStatusDto, OchError> {
-        let guard = self.host.read().await;
-        let Some(host) = guard.as_ref() else {
-            return Err(OchError::proxy("host is shutting down"));
-        };
-        let rules = host.list_rules();
-        let ml_active = if rules.map_local_enabled {
-            rules.map_local.iter().filter(|r| r.enabled).count()
-        } else {
-            0
-        };
-        let mr_active = if rules.map_remote_enabled {
-            rules.map_remote.iter().filter(|r| r.enabled).count()
-        } else {
-            0
-        };
-        let rw_active = if rules.rewrite_enabled {
-            rules.rewrite.iter().filter(|r| r.enabled).count()
-        } else {
-            0
-        };
         let proxy_st = self.proxy_capture.lock().status();
-        let mcp_addr = host.mcp_http_addr();
+        match &self.backend {
+            HostBackend::Embedded(host_arc) => {
+                let guard = host_arc.read().await;
+                let Some(host) = guard.as_ref() else {
+                    return Err(OchError::proxy("host is shutting down"));
+                };
+                let rules = host.list_rules();
+                let mcp_addr = host.mcp_http_addr();
+                Ok(build_host_status_dto(
+                    host.listen_addr().to_string(),
+                    host.is_recording(),
+                    host.allow_lan(),
+                    &proxy_st,
+                    &rules,
+                    host.breakpoints().pending_count() as u32,
+                    host.proto().registry().loaded_file_count() as u32,
+                    mcp_addr.map(|a| a.to_string()),
+                    host.storage().l1().len() as u64,
+                    self.daemon_mode.clone(),
+                    self.attached_pid,
+                    self.data_dir.display().to_string(),
+                ))
+            }
+            HostBackend::Attached(client) => {
+                let val = client.post_rpc_value("host_info", &json!({})).await?;
+                let listen_addr = val
+                    .get("proxy_addr")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| client.proxy_addr())
+                    .to_string();
+                let recording = val
+                    .get("recording")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let allow_lan = val
+                    .get("allow_lan")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let l1_count = val.get("l1_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let pending_bp = val
+                    .get("pending_breakpoints")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                let proto_files = val
+                    .get("proto_loaded_files")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                let mcp_addr = val
+                    .get("mcp_addr")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let rules: RuleSetConfig = val
+                    .get("rules")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
 
-        Ok(HostStatusDto {
-            listen_addr: host.listen_addr().to_string(),
-            recording: host.is_recording(),
-            system_proxy_enabled: proxy_st.enabled,
-            system_proxy_mode: match proxy_st.mode {
-                ProxyCaptureMode::DryRun => "dry_run".to_string(),
-                ProxyCaptureMode::Live => "live".to_string(),
-            },
-            watchdog_active: proxy_st.watchdog_active,
-            ssl_proxying_enabled: rules.ssl_proxying.enabled,
-            mitm_host_count: rules.ssl_proxying.include.len() as u32,
-            active_rules_count: (ml_active + mr_active + rw_active) as u32,
-            map_local_active_count: ml_active as u32,
-            map_remote_active_count: mr_active as u32,
-            rewrite_active_count: rw_active as u32,
-            ca_trusted: false,
-            mcp_enabled: mcp_addr.is_some(),
-            mcp_addr: mcp_addr.map(|a| a.to_string()),
-            l1_count: host.storage().l1().len() as u64,
-            rss_bytes: process_rss_bytes_current(),
-            daemon_mode: self.daemon_mode.clone(),
-            data_dir: self.data_dir.display().to_string(),
-        })
+                Ok(build_host_status_dto(
+                    listen_addr,
+                    recording,
+                    allow_lan,
+                    &proxy_st,
+                    &rules,
+                    pending_bp,
+                    proto_files,
+                    mcp_addr,
+                    l1_count,
+                    self.daemon_mode.clone(),
+                    self.attached_pid,
+                    self.data_dir.display().to_string(),
+                ))
+            }
+        }
     }
 
     pub async fn mcp_status_dto(&self) -> Result<McpStatusDto, OchError> {
-        let guard = self.host.read().await;
-        let Some(host) = guard.as_ref() else {
-            return Err(OchError::proxy("host is shutting down"));
-        };
-        let addr = host.mcp_http_addr();
-        Ok(McpStatusDto {
-            enabled: addr.is_some(),
-            http_listen_addr: addr.map(|a| a.to_string()),
-            discovery_file_path: self.discovery_path.display().to_string(),
-            redaction_enforced: true,
-        })
+        match &self.backend {
+            HostBackend::Embedded(host_arc) => {
+                let guard = host_arc.read().await;
+                let Some(host) = guard.as_ref() else {
+                    return Err(OchError::proxy("host is shutting down"));
+                };
+                let addr = host.mcp_http_addr();
+                Ok(McpStatusDto {
+                    enabled: addr.is_some(),
+                    http_listen_addr: addr.map(|a| a.to_string()),
+                    discovery_file_path: self.discovery_path.display().to_string(),
+                    redaction_enforced: true,
+                })
+            }
+            HostBackend::Attached(client) => {
+                let val = client.post_rpc_value("host_info", &json!({})).await?;
+                let addr = val
+                    .get("mcp_addr")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                Ok(McpStatusDto {
+                    enabled: addr.is_some(),
+                    http_listen_addr: addr,
+                    discovery_file_path: self.discovery_path.display().to_string(),
+                    redaction_enforced: true,
+                })
+            }
+        }
     }
 
     pub fn watchdog_recovered_on_startup(&self) -> bool {
         self.proxy_capture.lock().recovered_on_startup()
     }
 
-    /// Strict teardown order: cancel streams -> restore system proxy & disarm watchdog -> shutdown host.
+    /// Strict teardown order: cancel streams -> restore system proxy & disarm watchdog
+    /// -> shutdown embedded host ONLY (never kills an attached `opencharlesd` daemon!).
     pub async fn shutdown(&self) {
         self.mark_quitting();
         for (_, tx) in self.viewport_subs.lock().drain() {
@@ -218,10 +334,91 @@ impl DesktopHostState {
             let _ = tx.send(true);
         }
         self.proxy_capture.lock().shutdown();
-        let host = self.host.write().await.take();
-        if let Some(h) = host {
-            let _ = h.shutdown().await;
+        if let HostBackend::Embedded(host_arc) = &self.backend {
+            let host = host_arc.write().await.take();
+            if let Some(h) = host {
+                let _ = h.shutdown().await;
+            }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_host_status_dto(
+    listen_addr: String,
+    recording: bool,
+    allow_lan: bool,
+    proxy_st: &och_host::SystemProxyStatus,
+    rules: &RuleSetConfig,
+    pending_breakpoints_count: u32,
+    proto_loaded_files: u32,
+    mcp_addr: Option<String>,
+    l1_count: u64,
+    daemon_mode: String,
+    attached_pid: Option<u32>,
+    data_dir: String,
+) -> HostStatusDto {
+    let ml_active = if rules.map_local_enabled {
+        rules.map_local.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let mr_active = if rules.map_remote_enabled {
+        rules.map_remote.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let rw_active = if rules.rewrite_enabled {
+        rules.rewrite.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let bp_active = if rules.breakpoints_enabled {
+        rules.breakpoints.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let sc_active = if rules.scripts_enabled {
+        rules.scripts.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let throttle_label = format_throttle_label(&rules.throttle);
+    let throttle_preset = format_throttle_preset_slug(rules.throttle.default_profile.preset).to_string();
+
+    HostStatusDto {
+        listen_addr,
+        recording,
+        allow_lan,
+        system_proxy_enabled: proxy_st.enabled,
+        system_proxy_mode: match proxy_st.mode {
+            ProxyCaptureMode::DryRun => "dry_run".to_string(),
+            ProxyCaptureMode::Live => "live".to_string(),
+        },
+        watchdog_active: proxy_st.watchdog_active,
+        ssl_proxying_enabled: rules.ssl_proxying.enabled,
+        mitm_host_count: rules.ssl_proxying.include.len() as u32,
+        active_rules_count: (ml_active + mr_active + rw_active + bp_active + sc_active) as u32,
+        map_local_active_count: ml_active as u32,
+        map_remote_active_count: mr_active as u32,
+        rewrite_active_count: rw_active as u32,
+        breakpoints_enabled: rules.breakpoints_enabled,
+        breakpoints_active_count: bp_active as u32,
+        pending_breakpoints_count,
+        throttle_enabled: rules.throttle.enabled,
+        throttle_preset,
+        throttle_label,
+        scripts_enabled: rules.scripts_enabled,
+        scripts_active_count: sc_active as u32,
+        proto_loaded_files,
+        ca_trusted: false,
+        mcp_enabled: mcp_addr.is_some(),
+        mcp_addr,
+        l1_count,
+        rss_bytes: process_rss_bytes_current(),
+        daemon_mode,
+        attached_pid,
+        data_dir,
     }
 }
 
@@ -244,13 +441,4 @@ fn resolve_listen_addr() -> SocketAddr {
         return addr;
     }
     SocketAddr::from(([127, 0, 0, 1], 8888))
-}
-
-fn detect_daemon_mode(data_dir: &Path) -> String {
-    let daemon_file = data_dir.join("run").join("daemon.json");
-    if daemon_file.exists() {
-        "attached-hint".to_string()
-    } else {
-        "embedded".to_string()
-    }
 }

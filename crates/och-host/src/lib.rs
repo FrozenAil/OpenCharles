@@ -31,8 +31,8 @@ use och_proto::{
     ServerReflectionRequest, ServerReflectionResponse, StreamFrameStore, encode_grpc_frame,
 };
 use och_proxy::{
-    BreakpointEdit, BreakpointQueue, BreakpointResolution, ProxyConfig, ProxyExtensions,
-    ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER, RuleBasedTrafficInterceptor,
+    BreakpointQueue, ProxyConfig, ProxyExtensions, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER,
+    RuleBasedTrafficInterceptor,
 };
 use och_redact::Redactor;
 use och_rules::{
@@ -55,16 +55,25 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
 pub use control_api::{
-    ControlApiHandle, ControlApiState, DaemonDiscovery, generate_control_token, start_control_api,
+    ControlApiHandle, ControlApiState, DaemonDiscovery, RemoteDaemonClient, generate_control_token,
+    probe_existing_daemon, start_control_api,
 };
 pub use desktop_ops::{
-    BlobWindow, CaTrustInfo, CasBlobWindow, ComposeDraft, ComposeHeader,
-    DesktopProxyCaptureManager, McpClientSnippets, ProxyCaptureMode, RepeatAdvancedParams,
-    RepeatSummary, SessionExportFormat, SessionExportParams, SessionExportReport,
-    SessionExportScope, SessionImportReport, SystemProxyStatus, parse_curl_to_draft,
-    process_rss_bytes_current,
+    BlobWindow, CaTrustInfo, CasBlobWindow, ComposeDraft, ComposeHeader, ConnectEndStreamInfo,
+    DesktopProxyCaptureManager, GrpcFlowInspection, GrpcMessageFrameInfo, LanPairingInfo,
+    McpClientSnippets, ProxyCaptureMode, RepeatAdvancedParams, RepeatSummary,
+    SessionExportFormat, SessionExportParams, SessionExportReport, SessionExportScope,
+    SessionImportReport, SystemProxyStatus, parse_curl_to_draft, process_rss_bytes_current,
 };
 pub use frame::{OCHV_HEADER_FLAG_EXT_V1_1, decode_viewport_frame, encode_viewport_frame};
+pub use och_proto::{
+    DecodedStatusDetail, GrpcStatusSummary, ProtoWorkspaceConfig, StreamFrameRecord, StreamSummary,
+};
+pub use och_proxy::{
+    BreakpointBodyMode, BreakpointEdit, BreakpointPhase, BreakpointResolution,
+    PendingBreakpointInfo,
+};
+pub use och_script::{OCH_SCRIPT_DTS, ScriptLogEntry};
 
 pub const VIEWPORT_TICK_INTERVAL: Duration = Duration::from_millis(33); // ~30 Hz
 
@@ -508,6 +517,13 @@ impl OpenCharlesHost {
                 proxy_addr: Arc::clone(&listen_addr_shared),
                 mcp_addr: Arc::clone(&mcp_addr_shared),
                 allow_lan: Arc::clone(&allow_lan),
+                ca: Arc::clone(&ca),
+                ca_cert_path: ca_cert_path.clone(),
+                ai_traces: Arc::clone(&ai_traces),
+                strip_alt_svc: Arc::clone(&strip_alt_svc),
+                replay_map: Arc::clone(&replay_map),
+                viewport_query: Arc::clone(&viewport_query),
+                query_seq: Arc::clone(&query_seq),
                 storage: Arc::clone(&storage),
                 rules: Arc::clone(&rules),
                 breakpoints: Arc::clone(&breakpoints),

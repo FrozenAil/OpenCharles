@@ -14,9 +14,11 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "gen:bindings": "node --experimental-strip-types scripts/tauri.ts gen-bindings",
+    "prepare-sidecars": "node --experimental-strip-types scripts/prepare-sidecars.ts",
     "tauri": "node --experimental-strip-types scripts/tauri.ts"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",

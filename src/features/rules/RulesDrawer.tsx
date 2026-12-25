@@ -1,7 +1,8 @@
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import type {
+  BreakpointRuleDto,
   MapLocalRuleDto,
   MapRemoteRuleDto,
   RewriteRuleDto,
@@ -16,6 +17,10 @@ import { Button } from "../../ui/Button";
 import { Drawer } from "../../ui/Drawer";
 import { Input } from "../../ui/Input";
 import styles from "./rules.module.css";
+
+const LazyScriptEditorPanel = React.lazy(() =>
+  import("./ScriptEditorPanel").then((m) => ({ default: m.ScriptEditorPanel })),
+);
 
 function emptyMatcher() {
   return {
@@ -37,6 +42,7 @@ export const RulesDrawer: React.FC = () => {
   const rulesInitialTab = useSessionStore((s) => s.rulesInitialTab);
   const ruleSet = useSessionStore((s) => s.ruleSet);
   const closeModal = useSessionStore((s) => s.closeModal);
+  const openModal = useSessionStore((s) => s.openModal);
   const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
   const showToast = useSessionStore((s) => s.showToast);
 
@@ -59,6 +65,8 @@ export const RulesDrawer: React.FC = () => {
   const [newStatus, setNewStatus] = useState("200");
   const [newHeaderName, setNewHeaderName] = useState("X-OpenCharles-Rewrite");
   const [newHeaderVal, setNewHeaderVal] = useState("1");
+  const [bpReq, setBpReq] = useState(true);
+  const [bpRes, setBpRes] = useState(false);
 
   const [testMethod, setTestMethod] = useState("GET");
   const [testUrl, setTestUrl] = useState("https://order-svc.local:8080/v1/orders");
@@ -100,6 +108,18 @@ export const RulesDrawer: React.FC = () => {
         preserveHeaderCase: true,
       };
       await ipc.rulesUpsertMapRemote(rule);
+    } else if (tool === "breakpoints") {
+      const rule: BreakpointRuleDto = {
+        id,
+        name,
+        enabled: true,
+        matcher: { ...emptyMatcher(), host: newHost.trim() || null, path: newPath.trim() || null },
+        interceptRequest: bpReq,
+        interceptResponse: bpRes,
+        timeoutSecs: 30,
+        onTimeout: "autoContinue",
+      };
+      await ipc.rulesUpsertBreakpoint(rule);
     } else {
       const rule: RewriteRuleDto = {
         id,
@@ -193,18 +213,24 @@ export const RulesDrawer: React.FC = () => {
   const mlRules = ruleSet?.mapLocal ?? [];
   const mrRules = ruleSet?.mapRemote ?? [];
   const rwRules = ruleSet?.rewrite ?? [];
+  const bpRules = ruleSet?.breakpoints ?? [];
+  const scRules = ruleSet?.scripts ?? [];
   const activeToolEnabled =
     tool === "mapLocal"
       ? (ruleSet?.mapLocalEnabled ?? true)
       : tool === "mapRemote"
         ? (ruleSet?.mapRemoteEnabled ?? true)
-        : (ruleSet?.rewriteEnabled ?? true);
+        : tool === "breakpoints"
+          ? (ruleSet?.breakpointsEnabled ?? false)
+          : tool === "scripts"
+            ? (ruleSet?.scriptsEnabled ?? true)
+            : (ruleSet?.rewriteEnabled ?? true);
 
   return (
     <Drawer
       open={open}
-      title="Rules Manager (Map Local / Map Remote / Rewrite)"
-      width={720}
+      title="Rules & Scripts Manager"
+      width={860}
       onClose={closeModal}
       footer={
         <>
@@ -224,7 +250,8 @@ export const RulesDrawer: React.FC = () => {
         <div className={styles.reportBanner} style={{ marginBottom: 10 }}>
           Imported: SSL +{importReport.sslIncludesImported}, MapLocal +
           {importReport.mapLocalImported}, MapRemote +{importReport.mapRemoteImported}, Rewrite +
-          {importReport.rewriteSetsImported} sets
+          {importReport.rewriteSetsImported} sets, Breakpoints +{importReport.breakpointsImported},
+          Throttle +{importReport.throttleHostsImported}
           {importReport.warnings.length > 0 ? ` (${importReport.warnings.length} note(s))` : ""}
         </div>
       ) : null}
@@ -255,6 +282,28 @@ export const RulesDrawer: React.FC = () => {
             <span>Rewrite</span>
             <span className="tabular">{rwRules.length}</span>
           </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "breakpoints" && styles.railBtnActive)}
+            onClick={() => setTool("breakpoints")}
+            data-testid="rules-tab-breakpoints"
+          >
+            <span>Breakpoints</span>
+            <span className="tabular">{bpRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "scripts" && styles.railBtnActive)}
+            onClick={() => setTool("scripts")}
+            data-testid="rules-tab-scripts"
+          >
+            <span>Scripts (JS)</span>
+            <span className="tabular">{scRules.length}</span>
+          </button>
+          <button type="button" className={styles.railBtn} onClick={() => openModal("throttle")}>
+            <span>Throttle…</span>
+            <span className="tabular">{ruleSet?.throttle.enabled ? "ON" : "Off"}</span>
+          </button>
         </div>
 
         <div>
@@ -271,272 +320,347 @@ export const RulesDrawer: React.FC = () => {
                   ? "Map Local"
                   : tool === "mapRemote"
                     ? "Map Remote"
-                    : "Rewrite"}
+                    : tool === "breakpoints"
+                      ? "Breakpoints"
+                      : tool === "scripts"
+                        ? "QuickJS Scripts"
+                        : "Rewrite"}
               </span>
             </label>
           </div>
 
-          <div className={styles.formGrid} style={{ marginBottom: 10 }}>
-            <label className={styles.field}>
-              <span>Rule Name</span>
-              <Input
-                compact
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Descriptive name"
-              />
-            </label>
-            <label className={styles.field}>
-              <span>Host Pattern</span>
-              <Input
-                compact
-                value={newHost}
-                onChange={(e) => setNewHost(e.target.value)}
-                placeholder="*.example.com"
-              />
-            </label>
-            <label className={styles.field}>
-              <span>Path Glob</span>
-              <Input
-                compact
-                value={newPath}
-                onChange={(e) => setNewPath(e.target.value)}
-                placeholder="/v1/*"
-              />
-            </label>
-            {tool === "mapLocal" ? (
-              <label className={styles.field}>
-                <span>Local File Path (blank = inline JSON)</span>
-                <Input
-                  compact
-                  value={newTarget}
-                  onChange={(e) => setNewTarget(e.target.value)}
-                  placeholder="/mocks/data.json"
-                />
-              </label>
-            ) : tool === "mapRemote" ? (
-              <label className={styles.field}>
-                <span>Dest Host</span>
-                <Input
-                  compact
-                  value={newTarget}
-                  onChange={(e) => setNewTarget(e.target.value)}
-                  placeholder="127.0.0.1"
-                />
-              </label>
-            ) : (
-              <label className={styles.field}>
-                <span>Header Name</span>
-                <Input
-                  compact
-                  value={newHeaderName}
-                  onChange={(e) => setNewHeaderName(e.target.value)}
-                />
-              </label>
-            )}
-            {tool === "rewrite" ? (
-              <label className={styles.field}>
-                <span>Header Value</span>
-                <Input
-                  compact
-                  value={newHeaderVal}
-                  onChange={(e) => setNewHeaderVal(e.target.value)}
-                />
-              </label>
-            ) : (
-              <label className={styles.field}>
-                <span>{tool === "mapLocal" ? "HTTP Status" : "Dest Port"}</span>
-                <Input compact value={newStatus} onChange={(e) => setNewStatus(e.target.value)} />
-              </label>
-            )}
-            <div style={{ display: "flex", alignItems: "flex-end" }}>
-              <Button size="small" variant="primary" onClick={() => void addRule()}>
-                + Add Rule
-              </Button>
-            </div>
-          </div>
-
-          <div className={styles.listBox}>
-            {tool === "mapLocal"
-              ? mlRules.map((r, i) => (
-                  <div key={r.id} className={styles.listItem}>
-                    <div>
-                      <strong>{r.name}</strong>{" "}
-                      <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
-                        {r.matcher.host ?? "*"}
-                        {r.matcher.path ?? "*"} → {r.localPath ?? "inline"} ({r.status})
-                      </span>
-                    </div>
-                    <div className={styles.actionsInline}>
-                      <Button
-                        size="small"
-                        variant="ghost"
-                        onClick={() =>
-                          void moveRule(
-                            "mapLocal",
-                            mlRules.map((x) => x.id),
-                            i,
-                            -1,
-                          )
-                        }
-                      >
-                        ↑
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="ghost"
-                        onClick={() =>
-                          void moveRule(
-                            "mapLocal",
-                            mlRules.map((x) => x.id),
-                            i,
-                            1,
-                          )
-                        }
-                      >
-                        ↓
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="ghost"
-                        onClick={() => void deleteRule("mapLocal", r.id)}
-                      >
-                        Delete
-                      </Button>
-                    </div>
+          {tool === "scripts" ? (
+            <Suspense fallback={<div className={styles.testerBox}>Loading CodeMirror 6…</div>}>
+              <LazyScriptEditorPanel />
+            </Suspense>
+          ) : (
+            <>
+              <div className={styles.formGrid} style={{ marginBottom: 10 }}>
+                <label className={styles.field}>
+                  <span>Rule Name</span>
+                  <Input
+                    compact
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Descriptive name"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span>Host Pattern</span>
+                  <Input
+                    compact
+                    value={newHost}
+                    onChange={(e) => setNewHost(e.target.value)}
+                    placeholder="*.example.com"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span>Path Glob</span>
+                  <Input
+                    compact
+                    value={newPath}
+                    onChange={(e) => setNewPath(e.target.value)}
+                    placeholder="/v1/*"
+                  />
+                </label>
+                {tool === "mapLocal" ? (
+                  <label className={styles.field}>
+                    <span>Local File Path (blank = inline JSON)</span>
+                    <Input
+                      compact
+                      value={newTarget}
+                      onChange={(e) => setNewTarget(e.target.value)}
+                      placeholder="/mocks/data.json"
+                    />
+                  </label>
+                ) : tool === "mapRemote" ? (
+                  <label className={styles.field}>
+                    <span>Dest Host</span>
+                    <Input
+                      compact
+                      value={newTarget}
+                      onChange={(e) => setNewTarget(e.target.value)}
+                      placeholder="127.0.0.1"
+                    />
+                  </label>
+                ) : tool === "breakpoints" ? (
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: 10,
+                      alignItems: "flex-end",
+                      fontSize: "var(--och-fs-xs)",
+                    }}
+                  >
+                    <label className={styles.toggleLabel}>
+                      <input
+                        type="checkbox"
+                        checked={bpReq}
+                        onChange={(e) => setBpReq(e.target.checked)}
+                      />
+                      <span>Request</span>
+                    </label>
+                    <label className={styles.toggleLabel}>
+                      <input
+                        type="checkbox"
+                        checked={bpRes}
+                        onChange={(e) => setBpRes(e.target.checked)}
+                      />
+                      <span>Response</span>
+                    </label>
                   </div>
-                ))
-              : tool === "mapRemote"
-                ? mrRules.map((r, i) => (
-                    <div key={r.id} className={styles.listItem}>
-                      <div>
-                        <strong>{r.name}</strong>{" "}
-                        <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
-                          {r.matcher.host ?? "*"} → {r.destHost}:{r.destPort}
-                        </span>
-                      </div>
-                      <div className={styles.actionsInline}>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() =>
-                            void moveRule(
-                              "mapRemote",
-                              mrRules.map((x) => x.id),
-                              i,
-                              -1,
-                            )
-                          }
-                        >
-                          ↑
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() =>
-                            void moveRule(
-                              "mapRemote",
-                              mrRules.map((x) => x.id),
-                              i,
-                              1,
-                            )
-                          }
-                        >
-                          ↓
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() => void deleteRule("mapRemote", r.id)}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </div>
-                  ))
-                : rwRules.map((r, i) => (
-                    <div key={r.id} className={styles.listItem}>
-                      <div>
-                        <strong>{r.name}</strong>{" "}
-                        <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
-                          {r.matcher.host ?? "*"} ({r.actions.length} action)
-                        </span>
-                      </div>
-                      <div className={styles.actionsInline}>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() =>
-                            void moveRule(
-                              "rewrite",
-                              rwRules.map((x) => x.id),
-                              i,
-                              -1,
-                            )
-                          }
-                        >
-                          ↑
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() =>
-                            void moveRule(
-                              "rewrite",
-                              rwRules.map((x) => x.id),
-                              i,
-                              1,
-                            )
-                          }
-                        >
-                          ↓
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() => void deleteRule("rewrite", r.id)}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-          </div>
-
-          <div className={styles.testerBox}>
-            <strong style={{ fontSize: "var(--och-fs-xs)" }}>
-              Live Rule Tester (evaluated in Rust via regex + fancy-regex)
-            </strong>
-            <div className={styles.rowBetween}>
-              <select
-                className={styles.selectInput}
-                value={testMethod}
-                onChange={(e) => setTestMethod(e.target.value)}
-              >
-                <option value="GET">GET</option>
-                <option value="POST">POST</option>
-                <option value="PUT">PUT</option>
-                <option value="DELETE">DELETE</option>
-              </select>
-              <Input
-                compact
-                value={testUrl}
-                onChange={(e) => setTestUrl(e.target.value)}
-                style={{ flex: 1 }}
-              />
-              <Button size="small" onClick={() => void runTest()}>
-                Test URL
-              </Button>
-            </div>
-            {testResult ? (
-              <div className={styles.testerResult}>
-                SSL: {testResult.sslDecision} | MapLocal: {testResult.mapLocalRuleId ?? "none"} |
-                MapRemote: {testResult.mapRemoteTarget ?? "none"} | Rewrite:{" "}
-                {testResult.rewriteApplied ? "applied" : "none"}
-                {"\n"}Result URL: {testResult.resultingUrl}
+                ) : (
+                  <label className={styles.field}>
+                    <span>Header Name</span>
+                    <Input
+                      compact
+                      value={newHeaderName}
+                      onChange={(e) => setNewHeaderName(e.target.value)}
+                    />
+                  </label>
+                )}
+                {tool === "rewrite" ? (
+                  <label className={styles.field}>
+                    <span>Header Value</span>
+                    <Input
+                      compact
+                      value={newHeaderVal}
+                      onChange={(e) => setNewHeaderVal(e.target.value)}
+                    />
+                  </label>
+                ) : tool === "breakpoints" ? (
+                  <div
+                    style={{
+                      fontSize: "var(--och-fs-xs)",
+                      color: "var(--och-text-secondary)",
+                      alignSelf: "flex-end",
+                    }}
+                  >
+                    30 s default AutoContinue
+                  </div>
+                ) : (
+                  <label className={styles.field}>
+                    <span>{tool === "mapLocal" ? "HTTP Status" : "Dest Port"}</span>
+                    <Input
+                      compact
+                      value={newStatus}
+                      onChange={(e) => setNewStatus(e.target.value)}
+                    />
+                  </label>
+                )}
+                <div style={{ display: "flex", alignItems: "flex-end" }}>
+                  <Button size="small" variant="primary" onClick={() => void addRule()}>
+                    + Add Rule
+                  </Button>
+                </div>
               </div>
-            ) : null}
-          </div>
+
+              <div className={styles.listBox}>
+                {tool === "mapLocal"
+                  ? mlRules.map((r, i) => (
+                      <div key={r.id} className={styles.listItem}>
+                        <div>
+                          <strong>{r.name}</strong>{" "}
+                          <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                            {r.matcher.host ?? "*"}
+                            {r.matcher.path ?? "*"} → {r.localPath ?? "inline"} ({r.status})
+                          </span>
+                        </div>
+                        <div className={styles.actionsInline}>
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            onClick={() =>
+                              void moveRule(
+                                "mapLocal",
+                                mlRules.map((x) => x.id),
+                                i,
+                                -1,
+                              )
+                            }
+                          >
+                            ↑
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            onClick={() =>
+                              void moveRule(
+                                "mapLocal",
+                                mlRules.map((x) => x.id),
+                                i,
+                                1,
+                              )
+                            }
+                          >
+                            ↓
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            onClick={() => void deleteRule("mapLocal", r.id)}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  : tool === "mapRemote"
+                    ? mrRules.map((r, i) => (
+                        <div key={r.id} className={styles.listItem}>
+                          <div>
+                            <strong>{r.name}</strong>{" "}
+                            <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                              {r.matcher.host ?? "*"} → {r.destHost}:{r.destPort}
+                            </span>
+                          </div>
+                          <div className={styles.actionsInline}>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              onClick={() =>
+                                void moveRule(
+                                  "mapRemote",
+                                  mrRules.map((x) => x.id),
+                                  i,
+                                  -1,
+                                )
+                              }
+                            >
+                              ↑
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              onClick={() =>
+                                void moveRule(
+                                  "mapRemote",
+                                  mrRules.map((x) => x.id),
+                                  i,
+                                  1,
+                                )
+                              }
+                            >
+                              ↓
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              onClick={() => void deleteRule("mapRemote", r.id)}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    : tool === "breakpoints"
+                      ? bpRules.map((r) => (
+                          <div key={r.id} className={styles.listItem}>
+                            <div>
+                              <strong>{r.name}</strong>{" "}
+                              <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                                {r.matcher.host ?? "*"}
+                                {r.matcher.path ?? "*"} [{r.interceptRequest ? "REQ" : ""}
+                                {r.interceptRequest && r.interceptResponse ? "/" : ""}
+                                {r.interceptResponse ? "RES" : ""}]
+                              </span>
+                            </div>
+                            <div className={styles.actionsInline}>
+                              <Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => void deleteRule("breakpoints", r.id)}
+                              >
+                                Delete
+                              </Button>
+                            </div>
+                          </div>
+                        ))
+                      : rwRules.map((r, i) => (
+                          <div key={r.id} className={styles.listItem}>
+                            <div>
+                              <strong>{r.name}</strong>{" "}
+                              <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                                {r.matcher.host ?? "*"} ({r.actions.length} action)
+                              </span>
+                            </div>
+                            <div className={styles.actionsInline}>
+                              <Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() =>
+                                  void moveRule(
+                                    "rewrite",
+                                    rwRules.map((x) => x.id),
+                                    i,
+                                    -1,
+                                  )
+                                }
+                              >
+                                ↑
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() =>
+                                  void moveRule(
+                                    "rewrite",
+                                    rwRules.map((x) => x.id),
+                                    i,
+                                    1,
+                                  )
+                                }
+                              >
+                                ↓
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => void deleteRule("rewrite", r.id)}
+                              >
+                                Delete
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+              </div>
+
+              <div className={styles.testerBox}>
+                <strong style={{ fontSize: "var(--och-fs-xs)" }}>
+                  Live Rule Tester (evaluated in Rust via regex + fancy-regex)
+                </strong>
+                <div className={styles.rowBetween}>
+                  <select
+                    className={styles.selectInput}
+                    value={testMethod}
+                    onChange={(e) => setTestMethod(e.target.value)}
+                  >
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="DELETE">DELETE</option>
+                  </select>
+                  <Input
+                    compact
+                    value={testUrl}
+                    onChange={(e) => setTestUrl(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <Button size="small" onClick={() => void runTest()}>
+                    Test URL
+                  </Button>
+                </div>
+                {testResult ? (
+                  <div className={styles.testerResult}>
+                    SSL: {testResult.sslDecision} | MapLocal: {testResult.mapLocalRuleId ?? "none"}{" "}
+                    | MapRemote: {testResult.mapRemoteTarget ?? "none"} | Rewrite:{" "}
+                    {testResult.rewriteApplied ? "applied" : "none"}
+                    {"\n"}Result URL: {testResult.resultingUrl}
+                  </div>
+                ) : null}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </Drawer>

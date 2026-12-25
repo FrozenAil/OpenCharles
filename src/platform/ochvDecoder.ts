@@ -10,7 +10,8 @@ export type FlowStateName =
   | "completed"
   | "tunneled"
   | "blocked"
-  | "failed";
+  | "failed"
+  | "paused";
 
 export interface HostTreeNodeView {
   host: string;
@@ -33,6 +34,7 @@ export interface FlowRow {
   pinnedBypass: boolean;
   isWebSocket: boolean;
   isGrpc: boolean;
+  isThrottled: boolean;
   port: number;
   rawStatus: number;
   status: number | null;
@@ -73,6 +75,7 @@ const STATE_NAMES: ReadonlyArray<FlowStateName> = [
   "tunneled",
   "blocked",
   "failed",
+  "paused",
 ];
 
 function stateTagToName(tag: number): FlowStateName {
@@ -267,7 +270,13 @@ export class OchvDecoderSession {
         prev.rowFlags === rowFlags &&
         prev.error === error &&
         prev.aiModel === aiModel &&
-        prev.ruleBadge === ruleBadge
+        prev.ruleBadge === ruleBadge &&
+        prev.processName === processName &&
+        prev.method === method &&
+        prev.scheme === scheme &&
+        prev.host === host &&
+        prev.port === port &&
+        prev.path === path
       ) {
         rows[i] = prev;
         nextCache.set(id, prev);
@@ -281,6 +290,7 @@ export class OchvDecoderSession {
       const pinnedBypass = (rowFlags & 0x08) !== 0;
       const isWebSocket = (rowFlags & 0x10) !== 0;
       const isGrpc = (rowFlags & 0x20) !== 0;
+      const isThrottled = (rowFlags & 0x40) !== 0;
       const isAi = isAiFlag || isAiEndpointHint(host, path, contentType);
 
       const row: FlowRow = {
@@ -294,6 +304,7 @@ export class OchvDecoderSession {
         pinnedBypass,
         isWebSocket,
         isGrpc,
+        isThrottled,
         port,
         rawStatus,
         status: rawStatus === 0 ? null : rawStatus,

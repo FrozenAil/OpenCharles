@@ -1,8 +1,11 @@
 pub mod ai;
+pub mod breakpoints;
 pub mod capture_tls;
 pub mod io;
 pub mod mcp;
+pub mod proto;
 pub mod replay;
 pub mod rules;
+pub mod scripts;
 pub mod session;
 pub mod viewport_raw;

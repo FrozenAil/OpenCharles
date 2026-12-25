@@ -19,6 +19,7 @@ export const commands = {
 	httpVersion: string,
 	requestHeaders: HeaderPairDto[],
 	responseHeaders: HeaderPairDto[],
+	responseTrailers: HeaderPairDto[],
 	requestBody: BlobHandleDto | null,
 	responseBody: BlobHandleDto | null,
 	requestPreview: string,
@@ -35,6 +36,8 @@ export const commands = {
 	caTrustStatus: () => typedError<CaTrustStatusDto, IpcError>(__TAURI_INVOKE("ca_trust_status")),
 	caInstallSystemTrust: () => typedError<CaTrustStatusDto, IpcError>(__TAURI_INVOKE("ca_install_system_trust")),
 	caExportPem: (destPath: string) => typedError<null, IpcError>(__TAURI_INVOKE("ca_export_pem", { destPath })),
+	lanPairingStatus: () => typedError<LanPairingStatusDto, IpcError>(__TAURI_INVOKE("lan_pairing_status")),
+	setLanAccess: (allowLan: boolean) => typedError<LanPairingStatusDto, IpcError>(__TAURI_INVOKE("set_lan_access", { allowLan })),
 	sslProxyingGet: () => typedError<SslProxyingConfigDto, IpcError>(__TAURI_INVOKE("ssl_proxying_get")),
 	sslProxyingUpdate: (config: SslProxyingConfigDto) => typedError<SslProxyingConfigDto, IpcError>(__TAURI_INVOKE("ssl_proxying_update", { config })),
 	sslProxyingQuickToggleHost: (host: string, port: number | null, enable: boolean) => typedError<SslProxyingConfigDto, IpcError>(__TAURI_INVOKE("ssl_proxying_quick_toggle_host", { host, port, enable })),
@@ -44,11 +47,28 @@ export const commands = {
 	rulesUpsertMapLocal: (rule: MapLocalRuleDto) => typedError<MapLocalRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_map_local", { rule })),
 	rulesUpsertMapRemote: (rule: MapRemoteRuleDto) => typedError<MapRemoteRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_map_remote", { rule })),
 	rulesUpsertRewrite: (rule: RewriteRuleDto) => typedError<RewriteRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_rewrite", { rule })),
+	rulesUpsertBreakpoint: (rule: BreakpointRuleDto) => typedError<BreakpointRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_breakpoint", { rule })),
+	rulesUpsertScript: (rule: ScriptRuleDto) => typedError<ScriptRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_script", { rule })),
+	throttleGet: () => typedError<ThrottleConfigDto, IpcError>(__TAURI_INVOKE("throttle_get")),
+	throttleUpdate: (config: ThrottleConfigDto) => typedError<ThrottleConfigDto, IpcError>(__TAURI_INVOKE("throttle_update", { config })),
 	rulesDelete: (tool: RuleToolKindDto, ruleId: string) => typedError<null, IpcError>(__TAURI_INVOKE("rules_delete", { tool, ruleId })),
 	rulesReorder: (tool: RuleToolKindDto, orderedIds: string[]) => typedError<null, IpcError>(__TAURI_INVOKE("rules_reorder", { tool, orderedIds })),
 	rulesTestMatch: (method: string, url: string, sampleHeaders: HeaderPairDto[]) => typedError<RuleTestResultDto, IpcError>(__TAURI_INVOKE("rules_test_match", { method, url, sampleHeaders })),
 	rulesImportCharlesXml: (xmlPath: string) => typedError<RuleImportReportDto, IpcError>(__TAURI_INVOKE("rules_import_charles_xml", { xmlPath })),
 	rulesExportJson: (destPath: string) => typedError<null, IpcError>(__TAURI_INVOKE("rules_export_json", { destPath })),
+	breakpointsListPending: () => typedError<BreakpointPendingListDto, IpcError>(__TAURI_INVOKE("breakpoints_list_pending")),
+	breakpointsExecute: (hitId: number, edit: BreakpointEditDto) => typedError<boolean, IpcError>(__TAURI_INVOKE("breakpoints_execute", { hitId, edit })),
+	breakpointsAbort: (hitId: number) => typedError<boolean, IpcError>(__TAURI_INVOKE("breakpoints_abort", { hitId })),
+	breakpointsExecuteAll: () => typedError<number, IpcError>(__TAURI_INVOKE("breakpoints_execute_all")),
+	breakpointsAbortAll: () => typedError<number, IpcError>(__TAURI_INVOKE("breakpoints_abort_all")),
+	protoStatus: () => typedError<ProtoStatusDto, IpcError>(__TAURI_INVOKE("proto_status")),
+	protoSetWorkspace: (workspace: ProtoWorkspaceDto) => typedError<ProtoStatusDto, IpcError>(__TAURI_INVOKE("proto_set_workspace", { workspace })),
+	protoReload: () => typedError<ProtoStatusDto, IpcError>(__TAURI_INVOKE("proto_reload")),
+	grpcInspectFlow: (flowId: number, redactedPreview: boolean) => typedError<GrpcFlowInspectionDto, IpcError>(__TAURI_INVOKE("grpc_inspect_flow", { flowId, redactedPreview })),
+	framesRead: (flowId: number, offset: number, limit: number, redactedPreview: boolean) => typedError<StreamFramePageDto, IpcError>(__TAURI_INVOKE("frames_read", { flowId, offset, limit, redactedPreview })),
+	scriptGetDts: () => typedError<string, IpcError>(__TAURI_INVOKE("script_get_dts")),
+	scriptLogsList: (ruleId: string | null) => typedError<ScriptLogEntryDto[], IpcError>(__TAURI_INVOKE("script_logs_list", { ruleId })),
+	scriptLogsClear: (ruleId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("script_logs_clear", { ruleId })),
 	aiGetTrace: (flowId: number) => typedError<{
 	flowId: number,
 	provider: string,
@@ -161,6 +181,44 @@ export type BlobHandleDto = {
 	isInline: boolean,
 };
 
+export type BreakpointBodyModeDto = { mode: "fullEditable" } | { mode: "streamingHeadersOnly" } | { mode: "oversizeHeadersOnly"; declared_bytes: number } | { mode: "prefixReadOnlyHeadersEditable"; prefix_bytes: number };
+
+export type BreakpointEditDto = {
+	method: string | null,
+	scheme: string | null,
+	host: string | null,
+	port: number | null,
+	path: string | null,
+	query: string | null,
+	status: number | null,
+	replaceHeaders: HeaderPairDto[] | null,
+	patchHeaders: HeaderPairDto[] | null,
+	removeHeaders: string[],
+	bodyText: string | null,
+	bodyB64: string | null,
+};
+
+export type BreakpointPendingListDto = {
+	pending: PendingBreakpointDto[],
+	overflowBypassed: number,
+	timedOut: number,
+};
+
+export type BreakpointPhaseDto = "request" | "response";
+
+export type BreakpointRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	matcher: RuleMatcherDto,
+	interceptRequest: boolean,
+	interceptResponse: boolean,
+	timeoutSecs: number | null,
+	onTimeout: BreakpointTimeoutActionDto | null,
+};
+
+export type BreakpointTimeoutActionDto = "autoContinue" | "abort";
+
 export type CaTrustStatusDto = {
 	certPath: string,
 	sha256Fingerprint: string,
@@ -183,12 +241,19 @@ export type ComposeHeaderDto = {
 	enabled: boolean,
 };
 
+export type ConnectEndStreamDto = {
+	errorCode: string | null,
+	errorMessage: string | null,
+	metadataJson: string,
+};
+
 export type FlowDetailDto = {
 	summary: FlowSummaryDto,
 	url: string,
 	httpVersion: string,
 	requestHeaders: HeaderPairDto[],
 	responseHeaders: HeaderPairDto[],
+	responseTrailers: HeaderPairDto[],
 	requestBody: BlobHandleDto | null,
 	responseBody: BlobHandleDto | null,
 	requestPreview: string,
@@ -200,7 +265,7 @@ export type FlowDetailDto = {
 	ruleBadge: string | null,
 };
 
-export type FlowStateDto = "pending" | "streaming" | "completed" | "tunneled" | "blocked" | "failed";
+export type FlowStateDto = "pending" | "streaming" | "completed" | "tunneled" | "blocked" | "failed" | "paused";
 
 export type FlowSummaryDto = {
 	id: number,
@@ -217,7 +282,51 @@ export type FlowSummaryDto = {
 	startedAtMs: number,
 	durationMs: number | null,
 	mitm: boolean,
+	paused: boolean,
+	isThrottled: boolean,
+	isWebsocket: boolean,
+	isGrpc: boolean,
+	aiModel: string | null,
+	ruleBadge: string | null,
+	processName: string | null,
 	error: string | null,
+};
+
+export type GrpcFlowInspectionDto = {
+	flowId: number,
+	protocol: string,
+	serviceMethod: string,
+	decodeTier: string,
+	requestFrames: GrpcMessageFrameDto[],
+	responseFrames: GrpcMessageFrameDto[],
+	responseTrailers: HeaderPairDto[],
+	statusSummary: GrpcStatusSummaryDto | null,
+	connectEndStream: ConnectEndStreamDto | null,
+	protoLoadedFiles: number,
+};
+
+export type GrpcMessageFrameDto = {
+	index: number,
+	direction: string,
+	decodeTier: string,
+	messageType: string | null,
+	compressed: boolean,
+	rawLen: number,
+	jsonText: string,
+};
+
+export type GrpcStatusDetailDto = {
+	typeUrl: string,
+	decodeTier: string,
+	jsonText: string,
+};
+
+export type GrpcStatusSummaryDto = {
+	code: number,
+	codeName: string,
+	message: string | null,
+	trailersOnly: boolean,
+	details: GrpcStatusDetailDto[],
 };
 
 export type HeaderConditionDto = {
@@ -239,6 +348,7 @@ export type HostPortPatternDto = {
 export type HostStatusDto = {
 	listenAddr: string,
 	recording: boolean,
+	allowLan: boolean,
 	systemProxyEnabled: boolean,
 	systemProxyMode: string,
 	watchdogActive: boolean,
@@ -248,12 +358,22 @@ export type HostStatusDto = {
 	mapLocalActiveCount: number,
 	mapRemoteActiveCount: number,
 	rewriteActiveCount: number,
+	breakpointsEnabled: boolean,
+	breakpointsActiveCount: number,
+	pendingBreakpointsCount: number,
+	throttleEnabled: boolean,
+	throttlePreset: string,
+	throttleLabel: string,
+	scriptsEnabled: boolean,
+	scriptsActiveCount: number,
+	protoLoadedFiles: number,
 	caTrusted: boolean,
 	mcpEnabled: boolean,
 	mcpAddr: string | null,
 	l1Count: number,
 	rssBytes: number,
 	daemonMode: string,
+	attachedPid: number | null,
 	dataDir: string,
 };
 
@@ -263,6 +383,18 @@ export type IpcError = {
 };
 
 export type IpcErrorKind = "config" | "cert" | "tls" | "proxy" | "storage" | "protocol" | "invalidInput" | "cancelled" | "io";
+
+export type LanPairingStatusDto = {
+	allowLan: boolean,
+	listenAddr: string,
+	proxyPort: number,
+	lanIpv4s: string[],
+	selectedLanIp: string,
+	pairUrl: string,
+	sslPemUrl: string,
+	iosMobileconfigUrl: string,
+	sha256Fingerprint: string,
+};
 
 export type MapLocalRuleDto = {
 	id: string,
@@ -306,6 +438,28 @@ export type McpStatusDto = {
 
 export type OchEvent = { type: "hostStatusChanged"; status: HostStatusDto } | { type: "sslPinningBypassed"; host: string; reason: string } | { type: "watchdogRecoveredProxy"; restored: boolean } | { type: "rulesChanged"; active_count: number };
 
+export type PendingBreakpointDto = {
+	hitId: number,
+	flowId: number,
+	ruleId: string,
+	ruleName: string,
+	phase: BreakpointPhaseDto,
+	bodyMode: BreakpointBodyModeDto,
+	createdAtMs: number,
+	expiresAtMs: number,
+	method: string,
+	scheme: string,
+	host: string,
+	port: number,
+	path: string,
+	query: string,
+	status: number | null,
+	headers: HeaderPairDto[],
+	bodyText: string | null,
+	bodyB64: string | null,
+	bodyIsUtf8: boolean,
+};
+
 export type PinnedHostDto = {
 	host: string,
 	consecutiveFailures: number,
@@ -318,6 +472,17 @@ export type ProcessInfoDto = {
 	pid: number,
 	name: string,
 	executable: string | null,
+};
+
+export type ProtoStatusDto = {
+	config: ProtoWorkspaceDto,
+	loadedFiles: number,
+	lastError: string | null,
+};
+
+export type ProtoWorkspaceDto = {
+	roots: string[],
+	files: string[],
 };
 
 export type RepeatAdvancedReqDto = {
@@ -361,6 +526,8 @@ export type RuleImportReportDto = {
 	mapRemoteImported: number,
 	rewriteSetsImported: number,
 	rewriteActionsImported: number,
+	breakpointsImported: number,
+	throttleHostsImported: number,
 	warnings: string[],
 };
 
@@ -384,6 +551,13 @@ export type RuleSetDto = {
 	mapLocal: MapLocalRuleDto[],
 	mapRemote: MapRemoteRuleDto[],
 	rewrite: RewriteRuleDto[],
+	breakpointsEnabled: boolean,
+	breakpointDefaultTimeoutSecs: number,
+	breakpointDefaultTimeoutAction: BreakpointTimeoutActionDto,
+	breakpoints: BreakpointRuleDto[],
+	throttle: ThrottleConfigDto,
+	scriptsEnabled: boolean,
+	scripts: ScriptRuleDto[],
 };
 
 export type RuleTestResultDto = {
@@ -397,7 +571,27 @@ export type RuleTestResultDto = {
 	resultingHeaders: HeaderPairDto[],
 };
 
-export type RuleToolKindDto = "mapLocal" | "mapRemote" | "rewrite";
+export type RuleToolKindDto = "mapLocal" | "mapRemote" | "rewrite" | "breakpoints" | "throttle" | "scripts";
+
+export type ScriptLogEntryDto = {
+	ruleId: string,
+	flowId: number,
+	level: string,
+	message: string,
+	timestampMs: number,
+};
+
+export type ScriptRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	matcher: RuleMatcherDto,
+	phase: RewritePhaseDto,
+	includeBody: boolean,
+	timeoutMs: number,
+	failOpen: boolean,
+	code: string,
+};
 
 export type SessionExportFormatDto = "och" | "har" | "chlsj";
 
@@ -436,6 +630,25 @@ export type SslProxyingConfigDto = {
 	autoBypassedPinnedHosts: PinnedHostDto[],
 };
 
+export type StreamFrameDto = {
+	index: number,
+	direction: string,
+	kind: string,
+	timestampMs: number,
+	deltaMs: number,
+	rawLen: number,
+	truncated: boolean,
+	preview: string,
+	closeCode: number | null,
+	closeReason: string | null,
+};
+
+export type StreamFramePageDto = {
+	total: number,
+	offset: number,
+	frames: StreamFrameDto[],
+};
+
 export type SystemProxyStatusDto = {
 	enabled: boolean,
 	mode: string,
@@ -448,6 +661,32 @@ export type SystemProxyStatusDto = {
 export type TextMatchDto = {
 	pattern: string,
 	isRegex: boolean,
+};
+
+export type ThrottleConfigDto = {
+	enabled: boolean,
+	defaultProfile: ThrottleProfileDto,
+	onlySelectedHosts: boolean,
+	selectedHosts: HostPortPatternDto[],
+	rules: ThrottleRuleDto[],
+};
+
+export type ThrottlePresetDto = "threeG" | "slowFourG" | "fastFourG" | "highLatency" | "custom";
+
+export type ThrottleProfileDto = {
+	preset: ThrottlePresetDto,
+	downlinkKbps: number | null,
+	uplinkKbps: number | null,
+	latencyMs: number,
+	jitterMs: number,
+};
+
+export type ThrottleRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	hosts: HostPortPatternDto[],
+	profile: ThrottleProfileDto,
 };
 
 export type TimingMetricsDto = {

@@ -1,15 +1,7 @@
-import React, { useEffect } from "react";
-import { AiTraceTab } from "../features/ai-trace/AiTraceTab";
-import { PromptDiffModal } from "../features/ai-trace/PromptDiffModal";
-import { CommandPalette } from "../features/command-palette/CommandPalette";
-import { ComposeDrawer } from "../features/compose/ComposeDrawer";
-import { RepeatAdvancedModal } from "../features/compose/RepeatAdvancedModal";
+import React, { Suspense, useEffect } from "react";
 import { registerAllActions } from "../features";
 import { InspectorPane } from "../features/inspector/InspectorPane";
 import { NavigatorPane } from "../features/navigator/NavigatorPane";
-import { CertGuideModal } from "../features/onboarding/CertGuideModal";
-import { RulesDrawer } from "../features/rules/RulesDrawer";
-import { SslProxyingModal } from "../features/rules/SslProxyingModal";
 import { Toolbar } from "../features/toolbar/Toolbar";
 import { installKeymapListener } from "../platform/keymap";
 import { useSessionStore } from "../platform/sessionStore";
@@ -18,8 +10,46 @@ import { SplitterGroup, SplitterHandle, SplitterPanel } from "../ui/Splitter";
 import { StatusBar } from "./StatusBar";
 import styles from "./workbench.module.css";
 
+const LazyAiTraceTab = React.lazy(() =>
+  import("../features/ai-trace/AiTraceTab").then((m) => ({ default: m.AiTraceTab })),
+);
+const LazyPromptDiffModal = React.lazy(() =>
+  import("../features/ai-trace/PromptDiffModal").then((m) => ({ default: m.PromptDiffModal })),
+);
+const LazyCommandPalette = React.lazy(() =>
+  import("../features/command-palette/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+const LazyComposeDrawer = React.lazy(() =>
+  import("../features/compose/ComposeDrawer").then((m) => ({ default: m.ComposeDrawer })),
+);
+const LazyRepeatAdvancedModal = React.lazy(() =>
+  import("../features/compose/RepeatAdvancedModal").then((m) => ({
+    default: m.RepeatAdvancedModal,
+  })),
+);
+const LazyCertGuideModal = React.lazy(() =>
+  import("../features/onboarding/CertGuideModal").then((m) => ({ default: m.CertGuideModal })),
+);
+const LazyRulesDrawer = React.lazy(() =>
+  import("../features/rules/RulesDrawer").then((m) => ({ default: m.RulesDrawer })),
+);
+const LazySslProxyingModal = React.lazy(() =>
+  import("../features/rules/SslProxyingModal").then((m) => ({ default: m.SslProxyingModal })),
+);
+const LazyBreakpointsDrawer = React.lazy(() =>
+  import("../features/breakpoints/BreakpointsDrawer").then((m) => ({
+    default: m.BreakpointsDrawer,
+  })),
+);
+const LazyThrottleModal = React.lazy(() =>
+  import("../features/throttle/ThrottleModal").then((m) => ({ default: m.ThrottleModal })),
+);
+
 export const Workbench: React.FC = () => {
   const layoutMode = useSessionStore((s) => s.layoutMode);
+  const activeModal = useSessionStore((s) => s.activeModal);
   const bootstrap = useSessionStore((s) => s.bootstrap);
   const toastMessage = useSessionStore((s) => s.toastMessage);
   const watchdogBannerVisible = useSessionStore((s) => s.watchdogBannerVisible);
@@ -33,6 +63,12 @@ export const Workbench: React.FC = () => {
       uninstallKeymap();
     };
   }, [bootstrap]);
+
+  const aiSlot = (
+    <Suspense fallback={<div style={{ padding: 16 }}>Loading AI Trace…</div>}>
+      <LazyAiTraceTab />
+    </Suspense>
+  );
 
   return (
     <div className={styles.shell}>
@@ -62,7 +98,7 @@ export const Workbench: React.FC = () => {
             </SplitterPanel>
             <SplitterHandle orientation="horizontal" />
             <SplitterPanel id="och-insp" defaultSize="44%" minSize="24%">
-              <InspectorPane aiTraceSlot={<AiTraceTab />} />
+              <InspectorPane aiTraceSlot={aiSlot} />
             </SplitterPanel>
           </SplitterGroup>
         ) : (
@@ -83,7 +119,7 @@ export const Workbench: React.FC = () => {
               defaultSize={layoutMode === "vertical" ? "56%" : "54%"}
               minSize="24%"
             >
-              <InspectorPane aiTraceSlot={<AiTraceTab />} />
+              <InspectorPane aiTraceSlot={aiSlot} />
             </SplitterPanel>
           </SplitterGroup>
         )}
@@ -91,13 +127,17 @@ export const Workbench: React.FC = () => {
 
       <StatusBar />
 
-      <SslProxyingModal />
-      <RulesDrawer />
-      <ComposeDrawer />
-      <RepeatAdvancedModal />
-      <CertGuideModal />
-      <PromptDiffModal />
-      <CommandPalette />
+      <Suspense fallback={null}>
+        {activeModal === "ssl-proxying" ? <LazySslProxyingModal /> : null}
+        {activeModal === "rules" ? <LazyRulesDrawer /> : null}
+        {activeModal === "breakpoints" ? <LazyBreakpointsDrawer /> : null}
+        {activeModal === "throttle" ? <LazyThrottleModal /> : null}
+        {activeModal === "compose" ? <LazyComposeDrawer /> : null}
+        {activeModal === "repeat-advanced" ? <LazyRepeatAdvancedModal /> : null}
+        {activeModal === "cert-guide" ? <LazyCertGuideModal /> : null}
+        {activeModal === "prompt-diff" ? <LazyPromptDiffModal /> : null}
+        {activeModal === "command-palette" ? <LazyCommandPalette /> : null}
+      </Suspense>
 
       {toastMessage ? (
         <div className={styles.toast} role="status" data-testid="toast">

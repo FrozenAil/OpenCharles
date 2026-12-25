@@ -80,10 +80,23 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 "toggle_recording" => {
                     tauri::async_runtime::spawn(async move {
                         let state = app_clone.state::<DesktopHostState>();
-                        let host_arc = state.host_arc();
-                        if let Some(host) = host_arc.read().await.as_ref() {
-                            let next = !host.is_recording();
-                            host.set_recording(next);
+                        match state.backend() {
+                            crate::state::HostBackend::Embedded(host_arc) => {
+                                if let Some(host) = host_arc.read().await.as_ref() {
+                                    let next = !host.is_recording();
+                                    host.set_recording(next);
+                                }
+                            }
+                            crate::state::HostBackend::Attached(client) => {
+                                if let Ok(st) = state.status_dto().await {
+                                    let _ = client
+                                        .post_rpc_value(
+                                            "recording_set",
+                                            &serde_json::json!({ "enabled": !st.recording }),
+                                        )
+                                        .await;
+                                }
+                            }
                         }
                         if let Ok(status) = state.status_dto().await {
                             let _ = (OchEvent::HostStatusChanged { status }).emit(&app_clone);
@@ -106,19 +119,32 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 "copy_mcp_claude" => {
                     tauri::async_runtime::spawn(async move {
                         let state = app_clone.state::<DesktopHostState>();
-                        let host_arc = state.host_arc();
-                        if let Some(host) = host_arc.read().await.as_ref() {
-                            let snips = host.mcp_client_snippets();
-                            let _ = app_clone.clipboard().write_text(snips.claude_code_cli);
+                        if let Some(host_arc) = state.host_arc() {
+                            if let Some(host) = host_arc.read().await.as_ref() {
+                                let snips = host.mcp_client_snippets();
+                                let _ = app_clone.clipboard().write_text(snips.claude_code_cli);
+                            }
+                        } else {
+                            let _ = app_clone
+                                .clipboard()
+                                .write_text("claude mcp add opencharles -- \"och\" mcp".to_string());
                         }
                     });
                 }
                 "clear_session" => {
                     tauri::async_runtime::spawn(async move {
                         let state = app_clone.state::<DesktopHostState>();
-                        let host_arc = state.host_arc();
-                        if let Some(host) = host_arc.read().await.as_ref() {
-                            let _ = host.clear_session_full(false).await;
+                        match state.backend() {
+                            crate::state::HostBackend::Embedded(host_arc) => {
+                                if let Some(host) = host_arc.read().await.as_ref() {
+                                    let _ = host.clear_session_full(false).await;
+                                }
+                            }
+                            crate::state::HostBackend::Attached(client) => {
+                                let _ = client
+                                    .post_rpc_value("session_clear", &serde_json::json!({}))
+                                    .await;
+                            }
                         }
                         if let Ok(status) = state.status_dto().await {
                             let _ = (OchEvent::HostStatusChanged { status }).emit(&app_clone);

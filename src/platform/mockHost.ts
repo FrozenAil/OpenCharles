@@ -1,15 +1,23 @@
 import type {
   AiPromptDiffDto,
   AiTraceDetailDto,
+  BreakpointEditDto,
+  BreakpointPendingListDto,
+  BreakpointRuleDto,
   CaTrustStatusDto,
   ComposeDraftDto,
   FlowDetailDto,
+  GrpcFlowInspectionDto,
   HeaderPairDto,
   HostStatusDto,
+  LanPairingStatusDto,
   MapLocalRuleDto,
   MapRemoteRuleDto,
   McpClientSnippetsDto,
   McpStatusDto,
+  PendingBreakpointDto,
+  ProtoStatusDto,
+  ProtoWorkspaceDto,
   RepeatAdvancedReqDto,
   RepeatSummaryDto,
   RewriteRuleDto,
@@ -17,11 +25,16 @@ import type {
   RuleSetDto,
   RuleTestResultDto,
   RuleToolKindDto,
+  ScriptLogEntryDto,
+  ScriptRuleDto,
   SessionExportReportDto,
   SessionExportReqDto,
   SessionImportReportDto,
   SslProxyingConfigDto,
+  StreamFrameDto,
+  StreamFramePageDto,
   SystemProxyStatusDto,
+  ThrottleConfigDto,
   ViewportQueryDto,
 } from "../bindings";
 import type { BlobSliceResult } from "./blobUrl";
@@ -35,12 +48,45 @@ interface MockFlowEntry {
   resMediaDataUrl?: string;
   largeGenerator?: (offset: number, limit: number) => string;
   aiTrace?: AiTraceDetailDto;
+  grpcInspection?: GrpcFlowInspectionDto;
+  wsFrames?: StreamFrameDto[];
 }
 
 const TINY_BADGE_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAZklEQVR4nO3QsQ3AIBAEwc9f9G+BQiQ6YGRr4U6yBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODgA08vAQtP8sA7AAAAAElFTkSuQmCC";
 
 const LARGE_PAYLOAD_SIZE = 3_355_443; // ~3.2 MB (> 2 MiB circuit breaker)
+
+const MOCK_OCH_SCRIPT_DTS = `interface ScriptRequestCtx {
+  readonly flowId: number;
+  method: string;
+  scheme: string;
+  host: string;
+  port: number;
+  path: string;
+  query: string;
+  headers: Record<string, string>;
+  rawHeaders: Array<[string, string]>;
+  bodyText?: string;
+  json(): unknown;
+}
+declare const console: {
+  log(...args: unknown[]): void;
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+};
+declare const och: {
+  nowMs(): number;
+  crypto: {
+    sha256Hex(input: string): string;
+    hmacSha256Hex(key: string, input: string): string;
+    md5Hex(input: string): string;
+    randomUUID(): string;
+  };
+};
+function onRequest(ctx: ScriptRequestCtx): { action: "continue" | "abort" | "respond"; status?: number; body?: string } | void;
+function onResponse(ctx: ScriptRequestCtx): void;`;
 
 const utf8Encoder = new TextEncoder();
 
@@ -144,14 +190,74 @@ function createInitialFlows(): MockFlowEntry[] {
         { sku: "MCP-ADDON", qty: 1, price_cents: 3000 },
       ],
       debug_api_key: "sk-proj-demo9876543210secret",
-      upstream_trace: {
-        region: "us-west-2",
-        ja3_verified: true,
-      },
+      upstream_trace: { region: "us-west-2", ja3_verified: true },
     },
     null,
     2,
   );
+
+  const wsFrames: StreamFrameDto[] = [
+    {
+      index: 0,
+      direction: "send",
+      kind: "text",
+      timestampMs: now + 8000,
+      deltaMs: 0,
+      rawLen: 48,
+      truncated: false,
+      preview: '{"type":"subscribe","channel":"orders.ord-42"}',
+      closeCode: null,
+      closeReason: null,
+    },
+    {
+      index: 1,
+      direction: "recv",
+      kind: "text",
+      timestampMs: now + 8045,
+      deltaMs: 45,
+      rawLen: 64,
+      truncated: false,
+      preview: '{"type":"ack","channel":"orders.ord-42","seq":1024}',
+      closeCode: null,
+      closeReason: null,
+    },
+    {
+      index: 2,
+      direction: "recv",
+      kind: "text",
+      timestampMs: now + 8210,
+      deltaMs: 165,
+      rawLen: 88,
+      truncated: false,
+      preview: '{"type":"order.state","order_id":"ord-42","state":"authorized","latency_ms":14.2}',
+      closeCode: null,
+      closeReason: null,
+    },
+    {
+      index: 3,
+      direction: "send",
+      kind: "ping",
+      timestampMs: now + 9210,
+      deltaMs: 1000,
+      rawLen: 4,
+      truncated: false,
+      preview: "ping",
+      closeCode: null,
+      closeReason: null,
+    },
+    {
+      index: 4,
+      direction: "recv",
+      kind: "pong",
+      timestampMs: now + 9228,
+      deltaMs: 18,
+      rawLen: 4,
+      truncated: false,
+      preview: "pong",
+      closeCode: null,
+      closeReason: null,
+    },
+  ];
 
   return [
     {
@@ -171,6 +277,13 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 100,
           durationMs: 840.2,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: "claude-3-7-sonnet-20250219",
+          ruleBadge: null,
+          processName: "claude (51022)",
           error: null,
         },
         url: "https://api.anthropic.com/v1/messages",
@@ -186,6 +299,7 @@ function createInitialFlows(): MockFlowEntry[] {
           { name: "X-Request-Id", value: "req_019xAnthropicA" },
           { name: "Cache-Control", value: "no-cache" },
         ],
+        responseTrailers: [],
         requestBody: {
           hashHex: "a11b22c33d44",
           rawSize: aiReq1.length,
@@ -222,11 +336,7 @@ function createInitialFlows(): MockFlowEntry[] {
           mitmApplied: true,
           pinnedBypass: false,
         },
-        process: {
-          pid: 51022,
-          name: "claude",
-          executable: "/usr/local/bin/claude",
-        },
+        process: { pid: 51022, name: "claude", executable: "/usr/local/bin/claude" },
         aiProvider: "Anthropic Messages",
         ruleBadge: null,
       },
@@ -314,6 +424,13 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 1500,
           durationMs: 1120.5,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: "claude-3-7-sonnet-20250219",
+          ruleBadge: null,
+          processName: "claude (51022)",
           error: null,
         },
         url: "https://api.anthropic.com/v1/messages",
@@ -327,6 +444,7 @@ function createInitialFlows(): MockFlowEntry[] {
           { name: "Content-Type", value: "text/event-stream; charset=utf-8" },
           { name: "X-Request-Id", value: "req_019xAnthropicB" },
         ],
+        responseTrailers: [],
         requestBody: {
           hashHex: "c33d44e55f66",
           rawSize: 1210,
@@ -449,6 +567,13 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 2600,
           durationMs: 3240.0,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: "gpt-4.1",
+          ruleBadge: null,
+          processName: "node (51108)",
           error: null,
         },
         url: "https://api.openai.com/v1/chat/completions",
@@ -459,6 +584,7 @@ function createInitialFlows(): MockFlowEntry[] {
           { name: "Content-Type", value: "application/json" },
         ],
         responseHeaders: [{ name: "Content-Type", value: "text/event-stream" }],
+        responseTrailers: [],
         requestBody: {
           hashHex: "e55f66a77b88",
           rawSize: 480,
@@ -559,6 +685,13 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 3800,
           durationMs: 14.2,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: "Map Local",
+          processName: "curl (48201)",
           error: null,
         },
         url: "https://order-svc.local:8080/v1/orders?page=1&api_key=sk-proj-querysecret1234",
@@ -574,6 +707,7 @@ function createInitialFlows(): MockFlowEntry[] {
           { name: "X-OpenCharles-Mock", value: "map-local" },
           { name: "Set-Cookie", value: "och_dbg=1; HttpOnly; SameSite=Lax" },
         ],
+        responseTrailers: [],
         requestBody: null,
         responseBody: {
           hashHex: "112233445566",
@@ -627,12 +761,20 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 4500,
           durationMs: 28.4,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: null,
           error: null,
         },
         url: "https://cdn.opencharles.dev/assets/logo-badge.png",
         httpVersion: "HTTP/2",
         requestHeaders: [{ name: "Host", value: "cdn.opencharles.dev" }],
         responseHeaders: [{ name: "Content-Type", value: "image/png" }],
+        responseTrailers: [],
         requestBody: null,
         responseBody: {
           hashHex: "8899aabbccdd",
@@ -678,12 +820,20 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 5200,
           durationMs: 192.4,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: null,
           error: null,
         },
         url: "https://telemetry.internal/v1/export/events.json",
         httpVersion: "HTTP/1.1",
         requestHeaders: [{ name: "Host", value: "telemetry.internal" }],
         responseHeaders: [{ name: "Content-Type", value: "application/json; charset=utf-8" }],
+        responseTrailers: [],
         requestBody: null,
         responseBody: {
           hashHex: "cafe00112233",
@@ -729,12 +879,20 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 5900,
           durationMs: 410.0,
           mitm: false,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: null,
           error: null,
         },
         url: "https://payments.example.com:443",
         httpVersion: "HTTP/1.1",
         requestHeaders: [{ name: "Host", value: "payments.example.com:443" }],
         responseHeaders: [],
+        responseTrailers: [],
         requestBody: null,
         responseBody: null,
         requestPreview: "",
@@ -781,6 +939,13 @@ function createInitialFlows(): MockFlowEntry[] {
           startedAtMs: now + 6400,
           durationMs: 841.3,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: "Script",
+          processName: "claude (51022)",
           error: "upstream gateway timeout",
         },
         url: "https://order-svc.local:8080/v1/checkout",
@@ -790,6 +955,7 @@ function createInitialFlows(): MockFlowEntry[] {
           { name: "Content-Type", value: "application/json" },
         ],
         responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        responseTrailers: [],
         requestBody: {
           hashHex: "deadbeef0001",
           rawSize: 84,
@@ -819,10 +985,235 @@ function createInitialFlows(): MockFlowEntry[] {
         tls: null,
         process: { pid: 51022, name: "claude", executable: "/usr/local/bin/claude" },
         aiProvider: null,
-        ruleBadge: null,
+        ruleBadge: "Script",
       },
       reqBodyText: '{"order_id":"ord-42","confirm":true}',
       resBodyText: '{"error":"bad_gateway","detail":"upstream timeout"}',
+    },
+    {
+      detail: {
+        summary: {
+          id: 109,
+          state: "paused",
+          scheme: "https",
+          method: "POST",
+          host: "checkout.internal",
+          port: 443,
+          path: "/v2/charge",
+          status: null,
+          contentType: "application/json",
+          reqBytes: 62,
+          resBytes: 0,
+          startedAtMs: now + 7100,
+          durationMs: 0,
+          mitm: true,
+          paused: true,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: "Breakpoint",
+          processName: "curl (4120)",
+          error: null,
+        },
+        url: "https://checkout.internal/v2/charge",
+        httpVersion: "HTTP/1.1",
+        requestHeaders: [
+          { name: "Host", value: "checkout.internal" },
+          { name: "Authorization", value: "Bearer [REDACTED:bearer#9f4a21]" },
+          { name: "Content-Type", value: "application/json" },
+        ],
+        responseHeaders: [],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: '{"order_id":"ord-42","amount_cents":12900,"currency":"USD"}',
+        responsePreview: "",
+        timing: {
+          startedAtMs: now + 7100,
+          dnsMs: 0.4,
+          tcpConnectMs: 1.1,
+          tlsHandshakeMs: 2.3,
+          ttfbMs: null,
+          totalMs: 0,
+        },
+        tls: null,
+        process: { pid: 4120, name: "curl", executable: "/usr/bin/curl" },
+        aiProvider: null,
+        ruleBadge: "Breakpoint",
+      },
+      reqBodyText: '{"order_id":"ord-42","amount_cents":12900,"currency":"USD"}',
+      resBodyText: '{"charged":true}',
+    },
+    {
+      detail: {
+        summary: {
+          id: 110,
+          state: "completed",
+          scheme: "https",
+          method: "POST",
+          host: "inventory.internal",
+          port: 443,
+          path: "/demo.v1.Inventory/Reserve",
+          status: 200,
+          contentType: "application/grpc+proto",
+          reqBytes: 42,
+          resBytes: 56,
+          startedAtMs: now + 7500,
+          durationMs: 164.5,
+          mitm: true,
+          paused: false,
+          isThrottled: true,
+          isWebsocket: false,
+          isGrpc: true,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "node (51108)",
+          error: null,
+        },
+        url: "https://inventory.internal/demo.v1.Inventory/Reserve",
+        httpVersion: "HTTP/2",
+        requestHeaders: [
+          { name: "content-type", value: "application/grpc+proto" },
+          { name: "te", value: "trailers" },
+          { name: "grpc-encoding", value: "identity" },
+        ],
+        responseHeaders: [
+          { name: "content-type", value: "application/grpc+proto" },
+          { name: "x-envoy-upstream-service-time", value: "112" },
+        ],
+        responseTrailers: [
+          { name: "grpc-status", value: "3" },
+          { name: "grpc-message", value: "insufficient%20stock%20for%20OCH-PRO-1" },
+          { name: "x-trace-id", value: "tr-grpc-991a" },
+        ],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: '{"sku":"OCH-PRO-1","quantity":2}',
+        responsePreview: '{"reserved":false}',
+        timing: {
+          startedAtMs: now + 7500,
+          dnsMs: 1.0,
+          tcpConnectMs: 52.0,
+          tlsHandshakeMs: 14.2,
+          ttfbMs: 88.0,
+          totalMs: 164.5,
+        },
+        tls: null,
+        process: { pid: 51108, name: "node", executable: "/opt/homebrew/bin/node" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText: '{"sku":"OCH-PRO-1","quantity":2}',
+      resBodyText: '{"reserved":false}',
+      grpcInspection: {
+        flowId: 110,
+        protocol: "gRPC",
+        serviceMethod: "/demo.v1.Inventory/Reserve",
+        decodeTier: "protox",
+        requestFrames: [
+          {
+            index: 0,
+            direction: "request",
+            decodeTier: "protox",
+            messageType: "demo.v1.ReserveRequest",
+            compressed: false,
+            rawLen: 19,
+            jsonText: '{\n  "sku": "OCH-PRO-1",\n  "quantity": 2,\n  "warehouse": "us-west-2"\n}',
+          },
+        ],
+        responseFrames: [
+          {
+            index: 0,
+            direction: "response",
+            decodeTier: "protox",
+            messageType: "demo.v1.ReserveReply",
+            compressed: false,
+            rawLen: 14,
+            jsonText: '{\n  "reserved": false,\n  "available": 1\n}',
+          },
+        ],
+        responseTrailers: [
+          { name: "grpc-status", value: "3" },
+          { name: "grpc-message", value: "insufficient stock for OCH-PRO-1" },
+          { name: "x-trace-id", value: "tr-grpc-991a" },
+        ],
+        statusSummary: {
+          code: 3,
+          codeName: "INVALID_ARGUMENT",
+          message: "insufficient stock for OCH-PRO-1",
+          trailersOnly: false,
+          details: [
+            {
+              typeUrl: "type.googleapis.com/google.rpc.BadRequest",
+              decodeTier: "protox",
+              jsonText:
+                '{\n  "field_violations": [\n    {\n      "field": "quantity",\n      "description": "Requested 2, only 1 available"\n    }\n  ]\n}',
+            },
+          ],
+        },
+        connectEndStream: null,
+        protoLoadedFiles: 2,
+      },
+    },
+    {
+      detail: {
+        summary: {
+          id: 111,
+          state: "streaming",
+          scheme: "wss",
+          method: "GET",
+          host: "stream.internal",
+          port: 443,
+          path: "/ws/orders",
+          status: 101,
+          contentType: "websocket",
+          reqBytes: 52,
+          resBytes: 160,
+          startedAtMs: now + 8000,
+          durationMs: 1228.0,
+          mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: true,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "node (51108)",
+          error: null,
+        },
+        url: "wss://stream.internal/ws/orders",
+        httpVersion: "HTTP/1.1",
+        requestHeaders: [
+          { name: "Upgrade", value: "websocket" },
+          { name: "Connection", value: "Upgrade" },
+        ],
+        responseHeaders: [
+          { name: "Upgrade", value: "websocket" },
+          { name: "Connection", value: "Upgrade" },
+          { name: "Sec-WebSocket-Accept", value: "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" },
+        ],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: "",
+        responsePreview: "",
+        timing: {
+          startedAtMs: now + 8000,
+          dnsMs: 0.9,
+          tcpConnectMs: 2.1,
+          tlsHandshakeMs: 4.5,
+          ttfbMs: 8.2,
+          totalMs: 1228.0,
+        },
+        tls: null,
+        process: { pid: 51108, name: "node", executable: "/opt/homebrew/bin/node" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText: "",
+      resBodyText: "",
+      wsFrames,
     },
   ];
 }
@@ -831,6 +1222,7 @@ export class InBrowserMockHost {
   private flows: MockFlowEntry[] = createInitialFlows();
   private revision = 1;
   private recording = true;
+  private allowLan = false;
   private systemProxyEnabled = false;
   private mcpEnabled = true;
   private currentQuery: ViewportQueryDto = {
@@ -839,7 +1231,7 @@ export class InBrowserMockHost {
     statusMin: null,
     statusMax: null,
     state: null,
-    focusHosts: ["api.anthropic.com"],
+    focusHosts: [],
     onlyAi: false,
     onlyMitm: false,
     sortBy: "id",
@@ -855,6 +1247,8 @@ export class InBrowserMockHost {
       { host: "api.openai.com", port: 443 },
       { host: "order-svc.local", port: 8080 },
       { host: "telemetry.internal", port: 443 },
+      { host: "inventory.internal", port: 443 },
+      { host: "stream.internal", port: 443 },
     ],
     excludeRules: [{ host: "localhost", port: null }],
     autoBypassedPinnedHosts: [
@@ -922,7 +1316,124 @@ export class InBrowserMockHost {
         ],
       },
     ],
+    breakpointsEnabled: true,
+    breakpointDefaultTimeoutSecs: 30,
+    breakpointDefaultTimeoutAction: "autoContinue",
+    breakpoints: [
+      {
+        id: "bp-charge",
+        name: "Pause Checkout Charge",
+        enabled: true,
+        matcher: {
+          scheme: "https",
+          host: "checkout.internal",
+          port: null,
+          method: "POST",
+          path: "/v2/charge",
+          pathIsRegex: false,
+          query: null,
+          header: null,
+          bodyContains: null,
+          bodyRegex: null,
+        },
+        interceptRequest: true,
+        interceptResponse: false,
+        timeoutSecs: 30,
+        onTimeout: "autoContinue",
+      },
+    ],
+    throttle: {
+      enabled: false,
+      defaultProfile: {
+        preset: "slowFourG",
+        downlinkKbps: 4000,
+        uplinkKbps: 1500,
+        latencyMs: 60,
+        jitterMs: 15,
+      },
+      onlySelectedHosts: false,
+      selectedHosts: [{ host: "inventory.internal", port: null }],
+      rules: [],
+    },
+    scriptsEnabled: true,
+    scripts: [
+      {
+        id: "sc-sign",
+        name: "HMAC Signer",
+        enabled: true,
+        matcher: {
+          scheme: "https",
+          host: "order-svc.local",
+          port: null,
+          method: null,
+          path: "/v1/*",
+          pathIsRegex: false,
+          query: null,
+          header: null,
+          bodyContains: null,
+          bodyRegex: null,
+        },
+        phase: "request",
+        includeBody: true,
+        timeoutMs: 250,
+        failOpen: true,
+        code: `function onRequest(ctx) {\n  const sig = och.crypto.hmacSha256Hex("dev-key", ctx.bodyText || "");\n  ctx.headers["x-och-sig"] = sig;\n  console.log("signed flow", ctx.flowId, sig.slice(0, 8));\n}\n`,
+      },
+    ],
   };
+
+  private pendingBreakpoints: PendingBreakpointDto[] = [
+    {
+      hitId: 1,
+      flowId: 109,
+      ruleId: "bp-charge",
+      ruleName: "Pause Checkout Charge",
+      phase: "request",
+      bodyMode: { mode: "fullEditable" },
+      createdAtMs: Date.now() - 2_000,
+      expiresAtMs: Date.now() + 28_000,
+      method: "POST",
+      scheme: "https",
+      host: "checkout.internal",
+      port: 443,
+      path: "/v2/charge",
+      query: "",
+      status: null,
+      headers: [
+        { name: "Host", value: "checkout.internal" },
+        { name: "Authorization", value: "Bearer [REDACTED:bearer#9f4a21]" },
+        { name: "Content-Type", value: "application/json" },
+      ],
+      bodyText: '{"order_id":"ord-42","amount_cents":12900,"currency":"USD"}',
+      bodyB64: null,
+      bodyIsUtf8: true,
+    },
+  ];
+  private bpOverflowBypassed = 0;
+  private bpTimedOut = 0;
+
+  private protoStatus: ProtoStatusDto = {
+    config: { roots: ["./proto"], files: [] },
+    loadedFiles: 2,
+    lastError: null,
+  };
+
+  private scriptLogs: ScriptLogEntryDto[] = [
+    {
+      ruleId: "sc-sign",
+      flowId: 108,
+      level: "log",
+      message: "signed flow 108 9e8a4f2c",
+      timestampMs: Date.now() - 6_000,
+    },
+    {
+      ruleId: "sc-sign",
+      flowId: 108,
+      level: "warn",
+      message: "body empty on retry — using fallback digest",
+      timestampMs: Date.now() - 5_000,
+    },
+  ];
 
   private listeners = new Set<(frame: ArrayBuffer) => void>();
   private floodTimer: number | null = null;
@@ -973,12 +1484,20 @@ export class InBrowserMockHost {
                 startedAtMs: now + i,
                 durationMs: 4 + (i % 80),
                 mitm: true,
+                paused: false,
+                isThrottled: false,
+                isWebsocket: false,
+                isGrpc: false,
+                aiModel: isAi ? "claude-3-7-sonnet" : null,
+                ruleBadge: null,
+                processName: isAi ? "claude (51022)" : null,
                 error: null,
               },
               url: `https://${host}${isAi ? "/v1/messages" : `/v1/items/${i}`}`,
               httpVersion: "HTTP/1.1",
               requestHeaders: [{ name: "Host", value: host }],
               responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+              responseTrailers: [],
               requestBody: null,
               responseBody: null,
               requestPreview: "",
@@ -1114,6 +1633,7 @@ export class InBrowserMockHost {
           hl.includes(filterLower) ||
           s.path.toLowerCase().includes(filterLower) ||
           s.method.toLowerCase().includes(filterLower) ||
+          (s.processName?.toLowerCase().includes(filterLower) ?? false) ||
           (s.contentType?.toLowerCase().includes(filterLower) ?? false);
         if (!hit) {
           continue;
@@ -1174,12 +1694,21 @@ export class InBrowserMockHost {
         if (isAi) {
           rowFlags |= 0x02;
         }
-        if (entry.detail.ruleBadge) {
+        if (s.ruleBadge || entry.detail.ruleBadge) {
           rowFlags |= 0x04;
+        }
+        if (s.isWebsocket) {
+          rowFlags |= 0x10;
+        }
+        if (s.isGrpc) {
+          rowFlags |= 0x20;
+        }
+        if (s.isThrottled) {
+          rowFlags |= 0x40;
         }
         return {
           id: s.id,
-          state: s.state as FlowStateName,
+          state: (s.paused ? "paused" : s.state) as FlowStateName,
           rowFlags,
           mitm: s.mitm,
           port: s.port,
@@ -1194,12 +1723,30 @@ export class InBrowserMockHost {
           startedAtMs: s.startedAtMs,
           durationMs: s.durationMs ?? 0,
           error: s.error,
-          aiModel: entry.aiTrace?.model ?? null,
-          ruleBadge: entry.detail.ruleBadge,
-          processName: entry.detail.process?.name ?? null,
+          aiModel: entry.aiTrace?.model ?? s.aiModel ?? null,
+          ruleBadge: s.ruleBadge ?? entry.detail.ruleBadge,
+          processName: s.processName ?? entry.detail.process?.name ?? null,
         };
       }),
     });
+  }
+
+  private throttleLabel(): string {
+    if (!this.ruleSet.throttle.enabled) {
+      return "Off";
+    }
+    switch (this.ruleSet.throttle.defaultProfile.preset) {
+      case "threeG":
+        return "3G";
+      case "slowFourG":
+        return "Slow 4G";
+      case "fastFourG":
+        return "Fast 4G";
+      case "highLatency":
+        return "High Latency";
+      default:
+        return "Custom";
+    }
   }
 
   getHostStatus(): HostStatusDto {
@@ -1212,24 +1759,41 @@ export class InBrowserMockHost {
     const rw = this.ruleSet.rewriteEnabled
       ? this.ruleSet.rewrite.filter((r) => r.enabled).length
       : 0;
+    const bp = this.ruleSet.breakpointsEnabled
+      ? this.ruleSet.breakpoints.filter((r) => r.enabled).length
+      : 0;
+    const sc = this.ruleSet.scriptsEnabled
+      ? this.ruleSet.scripts.filter((r) => r.enabled).length
+      : 0;
     return {
-      listenAddr: "127.0.0.1:8888",
+      listenAddr: this.allowLan ? "0.0.0.0:8888" : "127.0.0.1:8888",
       recording: this.recording,
+      allowLan: this.allowLan,
       systemProxyEnabled: this.systemProxyEnabled,
       systemProxyMode: "dry_run",
       watchdogActive: this.systemProxyEnabled,
       sslProxyingEnabled: this.sslConfig.enabled,
       mitmHostCount: this.sslConfig.includeRules.length,
-      activeRulesCount: ml + mr + rw,
+      activeRulesCount: ml + mr + rw + bp + sc,
       mapLocalActiveCount: ml,
       mapRemoteActiveCount: mr,
       rewriteActiveCount: rw,
+      breakpointsEnabled: this.ruleSet.breakpointsEnabled,
+      breakpointsActiveCount: bp,
+      pendingBreakpointsCount: this.pendingBreakpoints.length,
+      throttleEnabled: this.ruleSet.throttle.enabled,
+      throttlePreset: this.ruleSet.throttle.defaultProfile.preset,
+      throttleLabel: this.throttleLabel(),
+      scriptsEnabled: this.ruleSet.scriptsEnabled,
+      scriptsActiveCount: sc,
+      protoLoadedFiles: this.protoStatus.loadedFiles,
       caTrusted: false,
       mcpEnabled: this.mcpEnabled,
       mcpAddr: this.mcpEnabled ? "127.0.0.1:18889" : null,
       l1Count: this.flows.length,
       rssBytes: 68 * 1024 * 1024,
       daemonMode: "embedded",
+      attachedPid: null,
       dataDir: "~/.opencharles",
     };
   }
@@ -1241,6 +1805,7 @@ export class InBrowserMockHost {
 
   clearSession(): void {
     this.flows = [];
+    this.pendingBreakpoints = [];
     this.bumpAndEmit();
   }
 
@@ -1268,6 +1833,10 @@ export class InBrowserMockHost {
         name: h.name,
         value: /set-cookie/i.test(h.name) ? "[REDACTED:cookie#b2e4d0]" : redactMockText(h.value),
       }));
+      clone.responseTrailers = clone.responseTrailers.map((h) => ({
+        name: h.name,
+        value: redactMockText(h.value),
+      }));
       clone.requestPreview = redactMockText(clone.requestPreview);
       clone.responsePreview = redactMockText(clone.responsePreview);
     }
@@ -1285,7 +1854,8 @@ export class InBrowserMockHost {
           f.detail.url.toLowerCase().includes(q) ||
           f.reqBodyText.toLowerCase().includes(q) ||
           f.resBodyText.toLowerCase().includes(q) ||
-          f.detail.responseHeaders.some((h) => h.value.toLowerCase().includes(q)),
+          f.detail.responseHeaders.some((h) => h.value.toLowerCase().includes(q)) ||
+          f.detail.responseTrailers.some((h) => h.value.toLowerCase().includes(q)),
       )
       .map((f) => f.detail.summary.id);
   }
@@ -1328,14 +1898,7 @@ export class InBrowserMockHost {
     const sliced = full.slice(offset, offset + limit);
     const outText = redact ? redactMockText(sliced) : sliced;
     const bytes = utf8Encoder.encode(outText);
-    return {
-      bytes,
-      text: outText,
-      contentType,
-      rawSize,
-      capturedSize: rawSize,
-      truncated: false,
-    };
+    return { bytes, text: outText, contentType, rawSize, capturedSize: rawSize, truncated: false };
   }
 
   getMediaDataUrl(flowId: number): string | null {
@@ -1361,11 +1924,32 @@ export class InBrowserMockHost {
       certPath: "~/.opencharles/opencharles-ca-cert.pem",
       sha256Fingerprint: "4A:8F:2C:91:E3:0B:77:12:5D:64:AA:9C:11:FE:32:80",
       trusted: false,
-      lanIpv4s: ["192.168.1.25"],
+      lanIpv4s: ["192.168.1.25", "10.0.0.14"],
       installCommand:
         "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ~/.opencharles/opencharles-ca-cert.pem",
       note: "Browser preview mode — open the desktop app to export your generated Root CA PEM.",
     };
+  }
+
+  getLanPairingStatus(): LanPairingStatusDto {
+    const selectedIp = "192.168.1.25";
+    const host = this.allowLan ? selectedIp : "127.0.0.1";
+    return {
+      allowLan: this.allowLan,
+      listenAddr: this.allowLan ? "0.0.0.0:8888" : "127.0.0.1:8888",
+      proxyPort: 8888,
+      lanIpv4s: ["192.168.1.25", "10.0.0.14"],
+      selectedLanIp: selectedIp,
+      pairUrl: `http://${host}:8888/pair`,
+      sslPemUrl: `http://${host}:8888/ssl`,
+      iosMobileconfigUrl: `http://${host}:8888/ios.mobileconfig`,
+      sha256Fingerprint: "4A:8F:2C:91:E3:0B:77:12:5D:64:AA:9C:11:FE:32:80",
+    };
+  }
+
+  setLanAccess(allowLan: boolean): LanPairingStatusDto {
+    this.allowLan = allowLan;
+    return this.getLanPairingStatus();
   }
 
   getSslConfig(): SslProxyingConfigDto {
@@ -1407,12 +1991,25 @@ export class InBrowserMockHost {
   }
 
   setToolEnabled(tool: RuleToolKindDto, enabled: boolean): void {
-    if (tool === "mapLocal") {
-      this.ruleSet.mapLocalEnabled = enabled;
-    } else if (tool === "mapRemote") {
-      this.ruleSet.mapRemoteEnabled = enabled;
-    } else {
-      this.ruleSet.rewriteEnabled = enabled;
+    switch (tool) {
+      case "mapLocal":
+        this.ruleSet.mapLocalEnabled = enabled;
+        break;
+      case "mapRemote":
+        this.ruleSet.mapRemoteEnabled = enabled;
+        break;
+      case "rewrite":
+        this.ruleSet.rewriteEnabled = enabled;
+        break;
+      case "breakpoints":
+        this.ruleSet.breakpointsEnabled = enabled;
+        break;
+      case "throttle":
+        this.ruleSet.throttle.enabled = enabled;
+        break;
+      case "scripts":
+        this.ruleSet.scriptsEnabled = enabled;
+        break;
     }
   }
 
@@ -1446,13 +2043,55 @@ export class InBrowserMockHost {
     return rule;
   }
 
-  deleteRule(tool: RuleToolKindDto, ruleId: string): void {
-    if (tool === "mapLocal") {
-      this.ruleSet.mapLocal = this.ruleSet.mapLocal.filter((r) => r.id !== ruleId);
-    } else if (tool === "mapRemote") {
-      this.ruleSet.mapRemote = this.ruleSet.mapRemote.filter((r) => r.id !== ruleId);
+  upsertBreakpoint(rule: BreakpointRuleDto): BreakpointRuleDto {
+    const idx = this.ruleSet.breakpoints.findIndex((r) => r.id === rule.id);
+    if (idx >= 0) {
+      this.ruleSet.breakpoints[idx] = rule;
     } else {
-      this.ruleSet.rewrite = this.ruleSet.rewrite.filter((r) => r.id !== ruleId);
+      this.ruleSet.breakpoints.push(rule);
+    }
+    return rule;
+  }
+
+  upsertScript(rule: ScriptRuleDto): ScriptRuleDto {
+    const idx = this.ruleSet.scripts.findIndex((r) => r.id === rule.id);
+    if (idx >= 0) {
+      this.ruleSet.scripts[idx] = rule;
+    } else {
+      this.ruleSet.scripts.push(rule);
+    }
+    return rule;
+  }
+
+  getThrottle(): ThrottleConfigDto {
+    return JSON.parse(JSON.stringify(this.ruleSet.throttle)) as ThrottleConfigDto;
+  }
+
+  updateThrottle(cfg: ThrottleConfigDto): ThrottleConfigDto {
+    this.ruleSet.throttle = JSON.parse(JSON.stringify(cfg)) as ThrottleConfigDto;
+    return this.getThrottle();
+  }
+
+  deleteRule(tool: RuleToolKindDto, ruleId: string): void {
+    switch (tool) {
+      case "mapLocal":
+        this.ruleSet.mapLocal = this.ruleSet.mapLocal.filter((r) => r.id !== ruleId);
+        break;
+      case "mapRemote":
+        this.ruleSet.mapRemote = this.ruleSet.mapRemote.filter((r) => r.id !== ruleId);
+        break;
+      case "rewrite":
+        this.ruleSet.rewrite = this.ruleSet.rewrite.filter((r) => r.id !== ruleId);
+        break;
+      case "breakpoints":
+        this.ruleSet.breakpoints = this.ruleSet.breakpoints.filter((r) => r.id !== ruleId);
+        break;
+      case "throttle":
+        this.ruleSet.throttle.rules = this.ruleSet.throttle.rules.filter((r) => r.id !== ruleId);
+        break;
+      case "scripts":
+        this.ruleSet.scripts = this.ruleSet.scripts.filter((r) => r.id !== ruleId);
+        break;
     }
   }
 
@@ -1475,8 +2114,12 @@ export class InBrowserMockHost {
       this.ruleSet.mapLocal = reorder(this.ruleSet.mapLocal);
     } else if (tool === "mapRemote") {
       this.ruleSet.mapRemote = reorder(this.ruleSet.mapRemote);
-    } else {
+    } else if (tool === "rewrite") {
       this.ruleSet.rewrite = reorder(this.ruleSet.rewrite);
+    } else if (tool === "breakpoints") {
+      this.ruleSet.breakpoints = reorder(this.ruleSet.breakpoints);
+    } else if (tool === "scripts") {
+      this.ruleSet.scripts = reorder(this.ruleSet.scripts);
     }
   }
 
@@ -1520,10 +2163,163 @@ export class InBrowserMockHost {
       mapRemoteImported: 0,
       rewriteSetsImported: 1,
       rewriteActionsImported: 1,
+      breakpointsImported: 1,
+      throttleHostsImported: 1,
       warnings: [
         "Browser preview simulated import; desktop mode parses actual XML files via och-rules.",
       ],
     };
+  }
+
+  listPendingBreakpoints(): BreakpointPendingListDto {
+    return {
+      pending: JSON.parse(JSON.stringify(this.pendingBreakpoints)) as PendingBreakpointDto[],
+      overflowBypassed: this.bpOverflowBypassed,
+      timedOut: this.bpTimedOut,
+    };
+  }
+
+  executeBreakpoint(hitId: number, edit: BreakpointEditDto): boolean {
+    const idx = this.pendingBreakpoints.findIndex((p) => p.hitId === hitId);
+    if (idx < 0) {
+      return false;
+    }
+    const hit = this.pendingBreakpoints.splice(idx, 1)[0];
+    if (hit) {
+      const flow = this.flows.find((f) => f.detail.summary.id === hit.flowId);
+      if (flow) {
+        flow.detail.summary.paused = false;
+        flow.detail.summary.state = "completed";
+        flow.detail.summary.status = edit.status ?? 200;
+        flow.detail.summary.durationMs = 48.2;
+        if (edit.path) {
+          flow.detail.summary.path = edit.path;
+        }
+        if (edit.bodyText !== null && edit.bodyText !== undefined) {
+          flow.reqBodyText = edit.bodyText;
+          flow.detail.summary.reqBytes = edit.bodyText.length;
+        }
+        this.bumpAndEmit();
+      }
+    }
+    return true;
+  }
+
+  abortBreakpoint(hitId: number): boolean {
+    const idx = this.pendingBreakpoints.findIndex((p) => p.hitId === hitId);
+    if (idx < 0) {
+      return false;
+    }
+    const hit = this.pendingBreakpoints.splice(idx, 1)[0];
+    if (hit) {
+      const flow = this.flows.find((f) => f.detail.summary.id === hit.flowId);
+      if (flow) {
+        flow.detail.summary.paused = false;
+        flow.detail.summary.state = "blocked";
+        flow.detail.summary.error = "aborted by breakpoint";
+        this.bumpAndEmit();
+      }
+    }
+    return true;
+  }
+
+  executeAllBreakpoints(): number {
+    const items = [...this.pendingBreakpoints];
+    items.forEach((p) => {
+      this.executeBreakpoint(p.hitId, {
+        method: null,
+        scheme: null,
+        host: null,
+        port: null,
+        path: null,
+        query: null,
+        status: null,
+        replaceHeaders: null,
+        patchHeaders: null,
+        removeHeaders: [],
+        bodyText: null,
+        bodyB64: null,
+      });
+    });
+    return items.length;
+  }
+
+  abortAllBreakpoints(): number {
+    const items = [...this.pendingBreakpoints];
+    items.forEach((p) => this.abortBreakpoint(p.hitId));
+    return items.length;
+  }
+
+  getProtoStatus(): ProtoStatusDto {
+    return JSON.parse(JSON.stringify(this.protoStatus)) as ProtoStatusDto;
+  }
+
+  setProtoWorkspace(ws: ProtoWorkspaceDto): ProtoStatusDto {
+    this.protoStatus = {
+      config: { roots: [...ws.roots], files: [...ws.files] },
+      loadedFiles: ws.roots.length * 2 + ws.files.length,
+      lastError: null,
+    };
+    return this.getProtoStatus();
+  }
+
+  reloadProto(): ProtoStatusDto {
+    return this.getProtoStatus();
+  }
+
+  inspectGrpcFlow(flowId: number, redacted: boolean): GrpcFlowInspectionDto {
+    const entry = this.flows.find((f) => f.detail.summary.id === flowId);
+    if (entry?.grpcInspection) {
+      const clone: GrpcFlowInspectionDto = JSON.parse(
+        JSON.stringify(entry.grpcInspection),
+      ) as GrpcFlowInspectionDto;
+      if (redacted) {
+        clone.responseTrailers = clone.responseTrailers.map((h) => ({
+          name: h.name,
+          value: redactMockText(h.value),
+        }));
+      }
+      return clone;
+    }
+    return {
+      flowId,
+      protocol: "HTTP",
+      serviceMethod: entry?.detail.summary.path ?? "/",
+      decodeTier: "wire_heuristic",
+      requestFrames: [],
+      responseFrames: [],
+      responseTrailers: entry?.detail.responseTrailers ?? [],
+      statusSummary: null,
+      connectEndStream: null,
+      protoLoadedFiles: this.protoStatus.loadedFiles,
+    };
+  }
+
+  readStreamFrames(
+    flowId: number,
+    offset: number,
+    limit: number,
+    redacted: boolean,
+  ): StreamFramePageDto {
+    const entry = this.flows.find((f) => f.detail.summary.id === flowId);
+    const all = entry?.wsFrames ?? [];
+    const sliced = all.slice(offset, offset + limit).map((f) => ({
+      ...f,
+      preview: redacted ? redactMockText(f.preview) : f.preview,
+    }));
+    return { total: all.length, offset, frames: sliced };
+  }
+
+  getScriptDts(): string {
+    return MOCK_OCH_SCRIPT_DTS;
+  }
+
+  listScriptLogs(ruleId: string | null): ScriptLogEntryDto[] {
+    return ruleId ? this.scriptLogs.filter((l) => l.ruleId === ruleId) : [...this.scriptLogs];
+  }
+
+  clearScriptLogs(ruleId: string | null): void {
+    this.scriptLogs = ruleId ? this.scriptLogs.filter((l) => l.ruleId !== ruleId) : [];
   }
 
   getAiTrace(flowId: number): AiTraceDetailDto | null {
@@ -1591,14 +2387,7 @@ export class InBrowserMockHost {
     return {
       claudeCodeCli: 'claude mcp add opencharles -- "/usr/local/bin/och" mcp',
       cursorMcpJson: JSON.stringify(
-        {
-          mcpServers: {
-            opencharles: {
-              command: "och",
-              args: ["mcp"],
-            },
-          },
-        },
+        { mcpServers: { opencharles: { command: "och", args: ["mcp"] } } },
         null,
         2,
       ),
@@ -1701,6 +2490,13 @@ export class InBrowserMockHost {
           startedAtMs: Date.now(),
           durationMs: 18.4,
           mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: null,
           error: null,
         },
         url: draft.url,
@@ -1709,6 +2505,7 @@ export class InBrowserMockHost {
           .filter((h) => h.enabled)
           .map(({ name, value }) => ({ name, value })),
         responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        responseTrailers: [],
         requestBody: null,
         responseBody: null,
         requestPreview: draft.bodyText.slice(0, 200),

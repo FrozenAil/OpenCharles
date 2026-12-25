@@ -63,6 +63,9 @@ export const Toolbar: React.FC = () => {
   const mitmCount = hostStatus?.mitmHostCount ?? 0;
   const caTrusted = hostStatus?.caTrusted ?? false;
   const activeRulesCount = hostStatus?.activeRulesCount ?? 0;
+  const pendingBpCount = useSessionStore((s) => s.pendingBreakpoints.length);
+  const throttleEnabled = hostStatus?.throttleEnabled ?? false;
+  const throttleLabel = hostStatus?.throttleLabel ?? "Off";
   const mcpOn = mcpStatus?.enabled ?? false;
   const mcpPort = mcpStatus?.httpListenAddr?.split(":")[1] ?? "18889";
 
@@ -84,6 +87,9 @@ export const Toolbar: React.FC = () => {
   }
   if ((hostStatus?.rewriteActiveCount ?? 0) > 0) {
     ruleBadgeParts.push(`RW(${hostStatus?.rewriteActiveCount})`);
+  }
+  if ((hostStatus?.scriptsActiveCount ?? 0) > 0) {
+    ruleBadgeParts.push(`SC(${hostStatus?.scriptsActiveCount})`);
   }
   const rulesText = ruleBadgeParts.length > 0 ? `Rules: ${ruleBadgeParts.join(" ")}` : "Rules: Off";
 
@@ -167,7 +173,7 @@ export const Toolbar: React.FC = () => {
 
       <span className={styles.divider} />
 
-      <div className={styles.group}>
+      <div className={styles.chipsGroup}>
         <Chip
           tone={sysProxyOn ? "accent" : "neutral"}
           onClick={() => void toggleSystemProxy()}
@@ -175,12 +181,11 @@ export const Toolbar: React.FC = () => {
             e.preventDefault();
             setProxyMenuOpen(true);
           }}
-          title="Click to toggle System Proxy; right-click for env export"
+          title={`SysProxy :${listenAddr.split(":")[1] ?? "8888"} [${sysProxyMode}] — click to toggle; right-click for env export`}
           data-testid="sysproxy-chip"
         >
           <span>
-            SysProxy: {sysProxyOn ? "ON" : "Manual"} [{sysProxyMode}] :
-            {listenAddr.split(":")[1] ?? "8888"}
+            Proxy: {sysProxyOn ? "ON" : "Off"} [{sysProxyMode}]
           </span>
         </Chip>
 
@@ -197,10 +202,28 @@ export const Toolbar: React.FC = () => {
         <Chip
           tone={activeRulesCount > 0 ? "accent" : "neutral"}
           onClick={() => openRulesDrawer("mapLocal")}
+          title={rulesText}
           data-testid="rules-chip"
         >
           <IconBolt size={11} />
-          <span>{rulesText}</span>
+          <span>Rules: {activeRulesCount}</span>
+        </Chip>
+
+        <Chip
+          tone={pendingBpCount > 0 ? "warn" : hostStatus?.breakpointsEnabled ? "accent" : "neutral"}
+          onClick={() => openModal("breakpoints")}
+          data-testid="breakpoints-chip"
+        >
+          <IconPause size={11} />
+          <span>{pendingBpCount > 0 ? `BP: ${pendingBpCount}` : "BP"}</span>
+        </Chip>
+
+        <Chip
+          tone={throttleEnabled ? "warn" : "neutral"}
+          onClick={() => openModal("throttle")}
+          data-testid="throttle-chip"
+        >
+          <span>{throttleEnabled ? `Thr: ${throttleLabel}` : "Throttle"}</span>
         </Chip>
 
         <Chip
@@ -221,9 +244,7 @@ export const Toolbar: React.FC = () => {
         </IconButton>
       </div>
 
-      <div className={styles.spacer} />
-
-      <div className={styles.group}>
+      <div className={styles.group} style={{ marginLeft: "auto" }}>
         <button
           type="button"
           className={styles.searchTrigger}

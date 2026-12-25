@@ -16,15 +16,33 @@ export const StatusBar: React.FC = () => {
 
   const listenAddr = hostStatus?.listenAddr ?? "127.0.0.1:8888";
   const rssBytes = hostStatus?.rssBytes ?? 0;
+  const hostModeLabel =
+    hostStatus?.daemonMode === "attached" && hostStatus.attachedPid
+      ? `Attached PID ${hostStatus.attachedPid}`
+      : "Embedded";
+  const throttleActive = hostStatus?.throttleEnabled ?? false;
+  const throttleLabel = hostStatus?.throttleLabel ?? "Off";
 
   return (
     <footer className={styles.statusBar}>
+      <span className={styles.statusItem} data-testid="host-mode-badge">
+        {hostModeLabel}
+      </span>
       <span className={styles.statusItem}>
         Listening <span className="mono">{listenAddr}</span>
       </span>
       <span className={styles.statusItem}>L1: {snapshot.totalFlows.toLocaleString()} / 20,000</span>
       <span className={styles.statusItem}>Matched: {snapshot.matchedFlows.toLocaleString()}</span>
       <span className={styles.statusItem}>Mem: {rssBytes > 0 ? formatBytes(rssBytes) : "—"}</span>
+      {throttleActive ? (
+        <span
+          className={styles.statusItem}
+          style={{ color: "var(--och-badge-throttled)", fontWeight: 600 }}
+          data-testid="statusbar-throttle"
+        >
+          Throttle: {throttleLabel}
+        </span>
+      ) : null}
       <span className={styles.statusSpacer} />
       <button
         type="button"

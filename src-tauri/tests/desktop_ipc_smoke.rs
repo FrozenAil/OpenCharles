@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use http::{Method, Request, StatusCode, header};
 use och_core::{FlowId, FlowLifecycleEvent, FlowMeta, HeaderPair, TimingMetrics};
-use och_host::decode_viewport_frame;
+use och_host::{HostConfig, OpenCharlesHost, decode_viewport_frame};
 use opencharles_desktop_lib::blob_protocol::serve_blob_request;
 use opencharles_desktop_lib::state::DesktopHostState;
 
@@ -18,12 +19,14 @@ async fn desktop_state_ochv_blob_protocol_range_and_csp_smoke() {
 
     let status = state.status_dto().await.expect("status dto");
     assert_eq!(status.system_proxy_mode, "dry_run");
+    assert_eq!(status.daemon_mode, "embedded");
+    assert!(status.attached_pid.is_none());
     assert!(!status.system_proxy_enabled);
 
     // Seed a flow with a >4 KiB body so it lands in L3 CAS storage for Range testing.
     let payload = "hello-opencharles-blob-".repeat(300); // ~6.9 KiB
     let hash_hex = {
-        let host_arc = state.host_arc();
+        let host_arc = state.host_arc().expect("embedded host");
         let guard = host_arc.read().await;
         let host = guard.as_ref().unwrap();
 
@@ -98,7 +101,7 @@ async fn desktop_state_ochv_blob_protocol_range_and_csp_smoke() {
         .uri("och-blob://localhost/flow/1/response?offset=6&limit=11")
         .body(Vec::new())
         .unwrap();
-    let flow_resp = serve_blob_request(state.host_arc(), &flow_req).await;
+    let flow_resp = serve_blob_request(state.host_arc().unwrap(), &flow_req).await;
     assert_eq!(flow_resp.status(), StatusCode::OK);
     assert_eq!(
         flow_resp
@@ -127,7 +130,7 @@ async fn desktop_state_ochv_blob_protocol_range_and_csp_smoke() {
         .header(header::RANGE, "bytes=0-16")
         .body(Vec::new())
         .unwrap();
-    let cas_resp = serve_blob_request(state.host_arc(), &cas_req).await;
+    let cas_resp = serve_blob_request(state.host_arc().unwrap(), &cas_req).await;
     assert_eq!(cas_resp.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         String::from_utf8_lossy(cas_resp.body()),
@@ -147,4 +150,42 @@ async fn desktop_state_ochv_blob_protocol_range_and_csp_smoke() {
     let on = state.proxy_capture().lock().set_enabled(true).unwrap();
     assert!(on.enabled);
     state.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_attaches_to_live_daemon_and_detaches_without_killing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = OpenCharlesHost::start(HostConfig {
+        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_dir: dir.path().to_path_buf(),
+        enable_control_api: true,
+        control_api_addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+        write_daemon_json: true,
+        ..HostConfig::default()
+    })
+    .await
+    .expect("start simulated opencharlesd");
+
+    assert!(daemon.daemon_json_path().is_some_and(|p| p.exists()));
+
+    let state = DesktopHostState::attach_or_start(
+        dir.path().to_path_buf(),
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("attach to running daemon");
+
+    assert_eq!(state.daemon_mode(), "attached");
+    assert_eq!(state.attached_pid(), Some(std::process::id()));
+    let st = state.status_dto().await.expect("attached status dto");
+    assert_eq!(st.daemon_mode, "attached");
+    assert_eq!(st.attached_pid, Some(std::process::id()));
+    assert_eq!(st.listen_addr, daemon.listen_addr().to_string());
+
+    // Shutting down the desktop shell MUST NOT kill or disrupt the daemon.
+    let client = state.remote_client().expect("remote client");
+    state.shutdown().await;
+    assert!(client.health(Duration::from_millis(200)).await.is_ok());
+
+    daemon.shutdown().await.expect("shutdown daemon cleanly");
 }

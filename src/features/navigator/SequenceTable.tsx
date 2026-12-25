@@ -19,17 +19,28 @@ interface ColumnDef {
 }
 
 const DEFAULT_COLUMNS: ColumnDef[] = [
-  { id: "id", label: "#", width: 52, sortField: "id" },
-  { id: "method", label: "Method", width: 68 },
-  { id: "status", label: "Status", width: 58, sortField: "status" },
-  { id: "host", label: "Host", width: 165, sortField: "host" },
-  { id: "path", label: "Path", width: 220 },
-  { id: "proto", label: "Proto / AI", width: 92 },
-  { id: "size", label: "Size", width: 72, sortField: "size" },
-  { id: "time", label: "Time", width: 72, sortField: "duration" },
+  { id: "id", label: "#", width: 44, sortField: "id" },
+  { id: "method", label: "Method", width: 58 },
+  { id: "status", label: "Status", width: 52, sortField: "status" },
+  { id: "host", label: "Host", width: 145, sortField: "host" },
+  { id: "path", label: "Path", width: 170 },
+  { id: "process", label: "Process", width: 104 },
+  { id: "proto", label: "Proto / AI", width: 96 },
+  { id: "size", label: "Size", width: 66, sortField: "size" },
+  { id: "time", label: "Time", width: 66, sortField: "duration" },
 ];
 
-const COL_WIDTH_STORAGE_KEY = "och.seqColWidths";
+const COL_WIDTH_STORAGE_KEY = "och.seqColWidths.v3";
+
+function formatShortRuleBadge(badge: string): string {
+  const lower = badge.toLowerCase();
+  if (lower.includes("breakpoint")) return "BP";
+  if (lower.includes("script")) return "SC";
+  if (lower.includes("rewrite")) return "RW";
+  if (lower.includes("remote")) return "MR";
+  if (lower.includes("local") || lower.includes("mock")) return "ML";
+  return badge.slice(0, 4);
+}
 
 function loadColumnWidths(): Record<string, number> {
   try {
@@ -98,7 +109,16 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
           className={clsx(styles.cell, "tabular mono", statusClass)}
           style={{ width: widths.status }}
         >
-          {row.status ?? (row.state === "tunneled" ? "TUN" : row.state === "failed" ? "ERR" : "…")}
+          {row.state === "paused"
+            ? "PAUSE"
+            : (row.status ??
+              (row.state === "tunneled"
+                ? "TUN"
+                : row.state === "blocked"
+                  ? "BLK"
+                  : row.state === "failed"
+                    ? "ERR"
+                    : "…"))}
         </div>
         <div className={clsx(styles.cell, "mono")} style={{ width: widths.host }} title={row.host}>
           {row.host}
@@ -106,14 +126,41 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
         <div className={clsx(styles.cell, "mono")} style={{ width: widths.path }} title={row.path}>
           {row.path}
         </div>
+        <div
+          className={clsx(styles.cell, "mono")}
+          style={{ width: widths.process ?? 112 }}
+          title={row.processName ?? undefined}
+        >
+          {row.processName ? (
+            <span className={styles.badgeProcess} data-testid="process-badge">
+              {row.processName}
+            </span>
+          ) : (
+            <span style={{ color: "var(--och-text-faint)" }}>—</span>
+          )}
+        </div>
         <div className={styles.cell} style={{ width: widths.proto }}>
-          {row.isAi ? (
+          {row.state === "paused" ? (
+            <span className={styles.badgePaused} data-testid="paused-badge">
+              PAUSED
+            </span>
+          ) : row.isGrpc ? (
+            <span className={styles.badgeGrpc} data-testid="grpc-badge">
+              gRPC
+            </span>
+          ) : row.isWebSocket ? (
+            <span className={styles.badgeWs} data-testid="ws-badge">
+              WS
+            </span>
+          ) : row.isAi ? (
             <span className={styles.badgeAi}>
               <IconSparkle size={9} />
               AI
             </span>
           ) : row.ruleBadge ? (
-            <span className={styles.badgeRule}>ML</span>
+            <span className={styles.badgeRule} title={row.ruleBadge}>
+              {formatShortRuleBadge(row.ruleBadge)}
+            </span>
           ) : row.mitm ? (
             <span className={styles.badgeMitm} title="Decrypted HTTPS MITM">
               <IconLock size={11} />
@@ -123,6 +170,15 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
               <IconUnlock size={11} />
             </span>
           )}
+          {row.isThrottled ? (
+            <span
+              className={styles.badgeThrottled}
+              title="Throttled connection"
+              data-testid="throttled-badge"
+            >
+              THR
+            </span>
+          ) : null}
         </div>
         <div className={clsx(styles.cell, "tabular mono")} style={{ width: widths.size }}>
           {formatBytes(row.reqBytes + row.resBytes)}

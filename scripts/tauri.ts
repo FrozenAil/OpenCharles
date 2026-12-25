@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { prepareSidecars } from "./prepare-sidecars.ts";
 
 const cargoBin = path.join(os.homedir(), ".cargo", "bin");
 const env: NodeJS.ProcessEnv = {
@@ -35,6 +36,10 @@ async function main(): Promise<void> {
       "--nocapture",
     ]);
     process.exit(code);
+  }
+
+  if (args[0] === "build") {
+    await prepareSidecars();
   }
 
   const code = await run("corepack", ["pnpm", "exec", "tauri", ...args]);

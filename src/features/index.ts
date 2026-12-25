@@ -212,6 +212,18 @@ export function registerAllActions(): void {
     category: "Inspector",
     run: () => useSessionStore.getState().setActiveInspectorTab("ai-trace"),
   });
+  registerAction({
+    id: "inspector.tab.grpc",
+    title: "Inspector: gRPC / Protobuf",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("grpc"),
+  });
+  registerAction({
+    id: "inspector.tab.ws",
+    title: "Inspector: WebSocket Frames",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("ws-frames"),
+  });
 
   registerAction({
     id: "inspector.aiPromptDiff",
@@ -260,8 +272,32 @@ export function registerAllActions(): void {
     run: () => useSessionStore.getState().openRulesDrawer("rewrite"),
   });
   registerAction({
+    id: "tools.breakpointsQueue",
+    title: "Breakpoints Pending Queue…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openModal("breakpoints"),
+  });
+  registerAction({
+    id: "tools.breakpointsRules",
+    title: "Breakpoints Rules…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("breakpoints"),
+  });
+  registerAction({
+    id: "tools.throttle",
+    title: "Throttle Network Presets…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openModal("throttle"),
+  });
+  registerAction({
+    id: "tools.scripts",
+    title: "JS Script Editor (QuickJS)…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("scripts"),
+  });
+  registerAction({
     id: "tools.certGuide",
-    title: "Root CA & Mobile Pairing…",
+    title: "Root CA & LAN Pairing QR…",
     category: "Tools",
     run: () => useSessionStore.getState().openModal("cert-guide"),
   });

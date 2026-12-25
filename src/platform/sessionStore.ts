@@ -4,6 +4,7 @@ import type {
   HostStatusDto,
   McpClientSnippetsDto,
   McpStatusDto,
+  PendingBreakpointDto,
   RuleSetDto,
   RuleToolKindDto,
   SslProxyingConfigDto,
@@ -23,11 +24,21 @@ import {
 
 export type ViewMode = "structure" | "sequence";
 export type LayoutMode = "horizontal" | "vertical" | "three-pane";
-export type InspectorTabId = "overview" | "request" | "response" | "timing" | "tls" | "ai-trace";
+export type InspectorTabId =
+  | "overview"
+  | "request"
+  | "response"
+  | "grpc"
+  | "ws-frames"
+  | "timing"
+  | "tls"
+  | "ai-trace";
 export type ModalId =
   | null
   | "ssl-proxying"
   | "rules"
+  | "breakpoints"
+  | "throttle"
   | "compose"
   | "repeat-advanced"
   | "cert-guide"
@@ -64,6 +75,9 @@ export interface SessionStoreState {
   ruleSet: RuleSetDto | null;
   mcpStatus: McpStatusDto | null;
   mcpSnippets: McpClientSnippetsDto | null;
+  pendingBreakpoints: PendingBreakpointDto[];
+  bpOverflowBypassed: number;
+  bpTimedOutCount: number;
 
   viewportQuery: ViewportQueryDto;
   snapshot: DecodedViewportFrame;
@@ -95,6 +109,7 @@ export interface SessionStoreState {
   runFtsSearch: (query: string) => Promise<void>;
   clearFtsSearch: () => void;
   refreshHostMetadata: () => Promise<void>;
+  refreshPendingBreakpoints: () => Promise<void>;
   toggleRecording: () => Promise<void>;
   clearSession: () => Promise<void>;
   toggleSystemProxy: () => Promise<void>;
@@ -132,6 +147,7 @@ const decoder = new OchvDecoderSession();
 let viewportUnsub: (() => void) | null = null;
 let eventsUnsub: (() => void) | null = null;
 let toastTimer: number | null = null;
+let bpPollTimer: number | null = null;
 
 export const useSessionStore = create<SessionStoreState>()(
   immer((set, get) => ({
@@ -164,6 +180,9 @@ export const useSessionStore = create<SessionStoreState>()(
     ruleSet: null,
     mcpStatus: null,
     mcpSnippets: null,
+    pendingBreakpoints: [],
+    bpOverflowBypassed: 0,
+    bpTimedOutCount: 0,
 
     viewportQuery: isTauriRuntimeSafe()
       ? { ...DEFAULT_QUERY }
@@ -189,6 +208,8 @@ export const useSessionStore = create<SessionStoreState>()(
         if (decoded.skippedSameRevision) {
           return;
         }
+        const hadPaused = get().snapshot.rows.some((r) => r.state === "paused");
+        const hasPaused = decoded.rows.some((r) => r.state === "paused");
         set((s) => {
           s.snapshot = decoded;
           if (!s.liveTailEnabled && decoded.totalFlows > prevTotal) {
@@ -201,6 +222,9 @@ export const useSessionStore = create<SessionStoreState>()(
             }
           }
         });
+        if (hadPaused !== hasPaused) {
+          void get().refreshPendingBreakpoints();
+        }
       });
 
       if (eventsUnsub) {
@@ -222,6 +246,20 @@ export const useSessionStore = create<SessionStoreState>()(
           void get().refreshHostMetadata();
         }
       });
+
+      if (bpPollTimer !== null) {
+        window.clearInterval(bpPollTimer);
+      }
+      bpPollTimer = window.setInterval(() => {
+        const st = get();
+        if (
+          st.activeModal === "breakpoints" ||
+          st.pendingBreakpoints.length > 0 ||
+          st.hostStatus?.breakpointsEnabled
+        ) {
+          void st.refreshPendingBreakpoints();
+        }
+      }, 1500);
 
       await get().refreshHostMetadata();
     },
@@ -282,6 +320,9 @@ export const useSessionStore = create<SessionStoreState>()(
       set((s) => {
         s.activeModal = modal;
       });
+      if (modal === "breakpoints") {
+        void get().refreshPendingBreakpoints();
+      }
     },
 
     openRulesDrawer: (tab = "mapLocal") => {
@@ -329,9 +370,17 @@ export const useSessionStore = create<SessionStoreState>()(
         s.selectedFlowRow = row;
         if (row !== null) {
           s.liveTailEnabled = false;
-          if (row.isAi) {
+          if (row.isGrpc) {
+            s.activeInspectorTab = "grpc";
+          } else if (row.isWebSocket) {
+            s.activeInspectorTab = "ws-frames";
+          } else if (row.isAi) {
             s.activeInspectorTab = "ai-trace";
-          } else if (s.activeInspectorTab === "ai-trace") {
+          } else if (
+            s.activeInspectorTab === "ai-trace" ||
+            s.activeInspectorTab === "grpc" ||
+            s.activeInspectorTab === "ws-frames"
+          ) {
             s.activeInspectorTab = "overview";
           }
         }
@@ -439,12 +488,13 @@ export const useSessionStore = create<SessionStoreState>()(
     },
 
     refreshHostMetadata: async () => {
-      const [hostStatus, sslConfig, ruleSet, mcpStatus, mcpSnippets] = await Promise.all([
+      const [hostStatus, sslConfig, ruleSet, mcpStatus, mcpSnippets, bpList] = await Promise.all([
         ipc.hostStatus(),
         ipc.sslProxyingGet(),
         ipc.rulesList(),
         ipc.mcpStatus(),
         ipc.mcpGetClientSnippets(),
+        ipc.breakpointsListPending(),
       ]);
       set((s) => {
         s.hostStatus = hostStatus;
@@ -452,6 +502,21 @@ export const useSessionStore = create<SessionStoreState>()(
         s.ruleSet = ruleSet;
         s.mcpStatus = mcpStatus;
         s.mcpSnippets = mcpSnippets;
+        s.pendingBreakpoints = bpList.pending;
+        s.bpOverflowBypassed = bpList.overflowBypassed;
+        s.bpTimedOutCount = bpList.timedOut;
+      });
+    },
+
+    refreshPendingBreakpoints: async () => {
+      const bpList = await ipc.breakpointsListPending();
+      set((s) => {
+        s.pendingBreakpoints = bpList.pending;
+        s.bpOverflowBypassed = bpList.overflowBypassed;
+        s.bpTimedOutCount = bpList.timedOut;
+        if (s.hostStatus) {
+          s.hostStatus.pendingBreakpointsCount = bpList.pending.length;
+        }
       });
     },
 

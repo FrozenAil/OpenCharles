@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import type { FlowDetailDto, HeaderPairDto } from "../../bindings";
 import { executeAction } from "../../platform/actions";
 import {
@@ -17,13 +17,38 @@ import { formatJsonAsync, parseSseAsync, type SseFrameItem } from "../../platfor
 import { useSessionStore, type InspectorTabId } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
-import { CodeViewer, detectCodeLanguage } from "../../ui/CodeViewer";
-import { HexViewer } from "../../ui/HexViewer";
 import { IconBolt, IconCompose, IconCopy, IconRepeat } from "../../ui/icons";
 import { Input } from "../../ui/Input";
 import { JsonTree } from "../../ui/JsonTree";
 import { Tabs, type TabItem } from "../../ui/Tabs";
 import styles from "./inspector.module.css";
+
+type LocalCodeLanguage = "json" | "html" | "xml" | "markdown" | "javascript" | "css" | "text";
+
+function detectCodeLanguage(contentType: string | null): LocalCodeLanguage {
+  if (!contentType) {
+    return "text";
+  }
+  const lower = contentType.toLowerCase();
+  if (lower.includes("json")) return "json";
+  if (lower.includes("html")) return "html";
+  if (lower.includes("xml") || lower.includes("svg")) return "xml";
+  if (lower.includes("markdown")) return "markdown";
+  if (lower.includes("javascript") || lower.includes("ecmascript")) return "javascript";
+  if (lower.includes("css")) return "css";
+  return "text";
+}
+
+const LazyCodeViewer = React.lazy(() =>
+  import("../../ui/CodeViewer").then((m) => ({ default: m.CodeViewer })),
+);
+const LazyHexViewer = React.lazy(() =>
+  import("../../ui/HexViewer").then((m) => ({ default: m.HexViewer })),
+);
+const LazyGrpcView = React.lazy(() => import("./GrpcView").then((m) => ({ default: m.GrpcView })));
+const LazyWsFramesView = React.lazy(() =>
+  import("./WsFramesView").then((m) => ({ default: m.WsFramesView })),
+);
 
 const CHUNK_LIMIT = 65_536;
 const LARGE_BODY_THRESHOLD = 2 * 1024 * 1024;
@@ -246,7 +271,9 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
         {mode === "tree" && isJson && !isLarge ? (
           <JsonTree jsonText={text} onCopied={onCopied} />
         ) : mode === "hex" ? (
-          <HexViewer bytes={bytes} baseOffset={offset} />
+          <Suspense fallback={<div className={styles.emptyPane}>Loading Hex viewer…</div>}>
+            <LazyHexViewer bytes={bytes} baseOffset={offset} />
+          </Suspense>
         ) : mode === "form" && isForm ? (
           <div className={styles.scrollPad}>
             <table className={styles.kvTable}>
@@ -273,22 +300,24 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
             ))}
           </div>
         ) : (
-          <CodeViewer
-            value={mode === "pretty" && !isLarge ? prettyText : text}
-            language={detectCodeLanguage(contentType)}
-            readOnly
-            chunked={
-              isLarge || truncated
-                ? {
-                    bannerText: `Large payload (${formatBytes(rawSize)}) — Chunked 64 KB window active (AST parsing disabled)`,
-                    offset,
-                    limit: CHUNK_LIMIT,
-                    capturedSize,
-                    onOffsetChange: setOffset,
-                  }
-                : undefined
-            }
-          />
+          <Suspense fallback={<div className={styles.emptyPane}>Loading Code editor…</div>}>
+            <LazyCodeViewer
+              value={mode === "pretty" && !isLarge ? prettyText : text}
+              language={detectCodeLanguage(contentType)}
+              readOnly
+              chunked={
+                isLarge || truncated
+                  ? {
+                      bannerText: `Large payload (${formatBytes(rawSize)}) — Chunked 64 KB window active (AST parsing disabled)`,
+                      offset,
+                      limit: CHUNK_LIMIT,
+                      capturedSize,
+                      onOffsetChange: setOffset,
+                    }
+                  : undefined
+              }
+            />
+          </Suspense>
         )}
       </div>
     </div>
@@ -357,7 +386,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
   });
   const detail = detailKey && detailState.key === detailKey ? detailState.data : null;
   const [reqSubTab, setReqSubTab] = useState<"headers" | "query" | "body">("headers");
-  const [resSubTab, setResSubTab] = useState<"body" | "headers">("body");
+  const [resSubTab, setResSubTab] = useState<"body" | "headers" | "trailers">("body");
 
   useEffect(() => {
     if (selectedFlowId === null || !detailKey) {
@@ -409,6 +438,12 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
     { id: "overview", label: "Overview" },
     { id: "request", label: "Request" },
     { id: "response", label: "Response" },
+    ...(selectedFlowRow.isGrpc
+      ? [{ id: "grpc" as InspectorTabId, label: "gRPC", badge: "Proto" }]
+      : []),
+    ...(selectedFlowRow.isWebSocket
+      ? [{ id: "ws-frames" as InspectorTabId, label: "WS Frames" }]
+      : []),
     { id: "timing", label: "Timing" },
     { id: "tls", label: "TLS" },
     {
@@ -647,6 +682,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
               <Chip active={resSubTab === "headers"} onClick={() => setResSubTab("headers")}>
                 Headers ({detail?.responseHeaders.length ?? 0})
               </Chip>
+              {(detail?.responseTrailers.length ?? 0) > 0 ? (
+                <Chip active={resSubTab === "trailers"} onClick={() => setResSubTab("trailers")}>
+                  Trailers ({detail?.responseTrailers.length ?? 0})
+                </Chip>
+              ) : null}
               <Chip
                 tone={redactedPreview ? "ok" : "neutral"}
                 active={redactedPreview}
@@ -667,10 +707,24 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                 redacted={redactedPreview}
                 onCopied={showToast}
               />
+            ) : resSubTab === "trailers" ? (
+              <HeadersTable headers={detail?.responseTrailers ?? []} />
             ) : (
               <HeadersTable headers={detail?.responseHeaders ?? []} />
             )}
           </div>
+        ) : null}
+
+        {activeTab === "grpc" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>Loading gRPC inspector…</div>}>
+            <LazyGrpcView flowId={selectedFlowId} redacted={redactedPreview} />
+          </Suspense>
+        ) : null}
+
+        {activeTab === "ws-frames" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>Loading WebSocket frames…</div>}>
+            <LazyWsFramesView flowId={selectedFlowId} redacted={redactedPreview} />
+          </Suspense>
         ) : null}
 
         {activeTab === "timing" ? (

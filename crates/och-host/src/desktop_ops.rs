@@ -19,9 +19,13 @@ use och_capture::{
 use och_cert::CertificateAuthority;
 use och_core::{
     BodyPart, FlowDetail, FlowId, FlowLifecycleEvent, FlowMeta, FlowState, FlowSummary, HeaderPair,
-    OchError, TimingMetrics, now_epoch_ms,
+    OchError, TimingMetrics, is_grpc_or_connect_content_type, now_epoch_ms,
 };
 use och_mcp::{ReplayFlowParams, ReplayHeaderOverride};
+use och_proto::{
+    GrpcFrameDecoder, GrpcStatusSummary, ProtoService, StreamFrameRecord, StreamFrameStore,
+    decode_connect_stream, extract_grpc_status_summary,
+};
 use och_proxy::REPLAY_NONCE_HEADER;
 use och_storage::StorageEngine;
 use parking_lot::Mutex;
@@ -153,6 +157,55 @@ pub struct CaTrustInfo {
     pub lan_ipv4s: Vec<String>,
     pub install_command: String,
     pub note: String,
+}
+
+/// LAN pairing status and ready-to-render URLs for mobile onboarding QR codes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanPairingInfo {
+    pub allow_lan: bool,
+    pub listen_addr: String,
+    pub proxy_port: u16,
+    pub lan_ipv4s: Vec<String>,
+    pub selected_lan_ip: String,
+    pub pair_url: String,
+    pub ssl_pem_url: String,
+    pub ios_mobileconfig_url: String,
+    pub sha256_fingerprint: String,
+}
+
+/// Decoded single gRPC or ConnectRPC message frame for desktop UI inspection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrpcMessageFrameInfo {
+    pub index: u32,
+    pub direction: String,
+    pub decode_tier: String,
+    pub message_type: Option<String>,
+    pub compressed: bool,
+    pub raw_len: u64,
+    pub json_text: String,
+}
+
+/// Parsed ConnectRPC EndStreamResponse terminal envelope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectEndStreamInfo {
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub metadata_json: String,
+}
+
+/// Complete gRPC / ConnectRPC flow inspection bundle returned to desktop IPC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrpcFlowInspection {
+    pub flow_id: u64,
+    pub protocol: String,
+    pub service_method: String,
+    pub decode_tier: String,
+    pub request_frames: Vec<GrpcMessageFrameInfo>,
+    pub response_frames: Vec<GrpcMessageFrameInfo>,
+    pub response_trailers: Vec<HeaderPair>,
+    pub status_summary: Option<GrpcStatusSummary>,
+    pub connect_end_stream: Option<ConnectEndStreamInfo>,
+    pub proto_loaded_files: u32,
 }
 
 /// Ready-to-copy MCP integration snippets for AI coding agents.
@@ -677,25 +730,39 @@ impl OpenCharlesHost {
 
     /// Returns Root CA certificate metadata and detected LAN IPv4 addresses without mutating Keychain.
     pub fn ca_trust_info(&self) -> CaTrustInfo {
-        let digest = Sha256::digest(self.ca.ca_cert_der().as_ref());
-        let sha256_fingerprint = digest
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(":");
-        let cert_path = self.ca_cert_path.display().to_string();
-        let install_command = format!(
-            "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain '{}'",
-            cert_path.replace('\'', "'\\''")
-        );
-        CaTrustInfo {
-            cert_path,
-            sha256_fingerprint,
-            trusted: false,
-            lan_ipv4s: detect_lan_ipv4s(),
-            install_command,
-            note: "OpenCharles never mutates macOS Keychain automatically during tests. Run the trust command manually or install via http://chls.pro/ssl on mobile devices.".to_string(),
-        }
+        build_ca_trust_info(&self.ca, &self.ca_cert_path)
+    }
+
+    /// Returns LAN pairing info and onboarding URLs derived from the active listener and Root CA.
+    pub fn lan_pairing_info(&self) -> LanPairingInfo {
+        build_lan_pairing_info(&self.ca, self.listen_addr(), self.allow_lan())
+    }
+
+    /// Decodes gRPC / ConnectRPC request & response frames, HTTP/2 trailers, and status details.
+    pub async fn inspect_grpc_flow(
+        &self,
+        flow_id: FlowId,
+        redacted: bool,
+    ) -> Result<GrpcFlowInspection, OchError> {
+        inspect_grpc_flow_with_deps(
+            &self.storage,
+            &self.proto,
+            &self.redactor,
+            flow_id,
+            redacted,
+        )
+        .await
+    }
+
+    /// Reads paginated WebSocket/gRPC frames from hot RAM or L3 `.ochf`, optionally redacting previews.
+    pub fn read_stream_frames(
+        &self,
+        flow_id: FlowId,
+        offset: usize,
+        limit: usize,
+        redacted: bool,
+    ) -> Result<(u64, Vec<StreamFrameRecord>), OchError> {
+        read_stream_frames_with_deps(&self.frame_store, &self.redactor, flow_id, offset, limit, redacted)
     }
 
     /// Copies the Root CA PEM certificate to a user-selected path.
@@ -1578,3 +1645,504 @@ fn extract_json_headers(val: Option<&serde_json::Value>) -> Vec<HeaderPair> {
 /// Helper re-exported for `ReplayHeaderOverride` callers keeping lint quiet.
 #[allow(dead_code)]
 fn _keep_replay_override_used(_: &ReplayHeaderOverride) {}
+
+pub(crate) fn format_provider_name_pub(kind: och_ai::AiProviderKind) -> String {
+    match kind {
+        och_ai::AiProviderKind::OpenAiChat => "OpenAI Chat".to_string(),
+        och_ai::AiProviderKind::OpenAiResponses => "OpenAI Responses".to_string(),
+        och_ai::AiProviderKind::AnthropicMessages => "Anthropic Messages".to_string(),
+        och_ai::AiProviderKind::GoogleGemini => "Google Gemini".to_string(),
+        och_ai::AiProviderKind::CompatibleGateway => "OpenAI-Compatible".to_string(),
+        och_ai::AiProviderKind::McpProtocol => "MCP HTTP".to_string(),
+    }
+}
+
+pub(crate) fn build_ca_trust_info(ca: &CertificateAuthority, ca_cert_path: &Path) -> CaTrustInfo {
+    let digest = Sha256::digest(ca.ca_cert_der().as_ref());
+    let sha256_fingerprint = digest
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let cert_path = ca_cert_path.display().to_string();
+    let install_command = format!(
+        "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain '{}'",
+        cert_path.replace('\'', "'\\''")
+    );
+    CaTrustInfo {
+        cert_path,
+        sha256_fingerprint,
+        trusted: false,
+        lan_ipv4s: detect_lan_ipv4s(),
+        install_command,
+        note: "OpenCharles never mutates macOS Keychain automatically during tests. Run the trust command manually or install via http://chls.pro/ssl on mobile devices.".to_string(),
+    }
+}
+
+pub(crate) fn build_lan_pairing_info(
+    ca: &CertificateAuthority,
+    listen_addr: SocketAddr,
+    allow_lan: bool,
+) -> LanPairingInfo {
+    let digest = Sha256::digest(ca.ca_cert_der().as_ref());
+    let sha256_fingerprint = digest
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let lan_ipv4s = detect_lan_ipv4s();
+    let selected_lan_ip = lan_ipv4s
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let proxy_port = listen_addr.port();
+    let base_host = if allow_lan {
+        selected_lan_ip.as_str()
+    } else {
+        "127.0.0.1"
+    };
+    let pair_url = format!("http://{base_host}:{proxy_port}/pair");
+    let ssl_pem_url = format!("http://{base_host}:{proxy_port}/ssl");
+    let ios_mobileconfig_url = format!("http://{base_host}:{proxy_port}/ios.mobileconfig");
+    LanPairingInfo {
+        allow_lan,
+        listen_addr: listen_addr.to_string(),
+        proxy_port,
+        lan_ipv4s,
+        selected_lan_ip,
+        pair_url,
+        ssl_pem_url,
+        ios_mobileconfig_url,
+        sha256_fingerprint,
+    }
+}
+
+pub(crate) fn redact_json_value(
+    redactor: &och_redact::Redactor,
+    val: &serde_json::Value,
+) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) => serde_json::Value::String(redactor.redact_text(s)),
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(|v| redact_json_value(redactor, v)).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if let serde_json::Value::String(sv) = v
+                    && matches!(
+                        lower.as_str(),
+                        "api_key"
+                            | "api-key"
+                            | "apikey"
+                            | "access_token"
+                            | "refresh_token"
+                            | "client_secret"
+                            | "password"
+                            | "secret"
+                            | "authorization"
+                            | "token"
+                            | "internal_token"
+                    )
+                {
+                    out.insert(
+                        k.clone(),
+                        serde_json::Value::String(redactor.redact_header_value(k, sv)),
+                    );
+                } else {
+                    out.insert(k.clone(), redact_json_value(redactor, v));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn read_stream_frames_with_deps(
+    frame_store: &StreamFrameStore,
+    redactor: &och_redact::Redactor,
+    flow_id: FlowId,
+    offset: usize,
+    limit: usize,
+    redacted: bool,
+) -> Result<(u64, Vec<StreamFrameRecord>), OchError> {
+    let (total, mut frames) = frame_store.read_frames(flow_id, offset, limit.min(500))?;
+    if redacted {
+        for f in &mut frames {
+            f.preview = redactor.redact_text(&f.preview);
+            if let Some(ref reason) = f.close_reason {
+                f.close_reason = Some(redactor.redact_text(reason));
+            }
+        }
+    }
+    Ok((total, frames))
+}
+
+pub(crate) async fn inspect_grpc_flow_with_deps(
+    storage: &StorageEngine,
+    proto: &ProtoService,
+    redactor: &och_redact::Redactor,
+    flow_id: FlowId,
+    redacted: bool,
+) -> Result<GrpcFlowInspection, OchError> {
+    let mut detail = storage.get_flow_detail(flow_id).await?;
+    if detail.is_none() {
+        let _ = storage.flush().await;
+        detail = storage.get_flow_detail(flow_id).await?;
+    }
+    let Some(detail) = detail else {
+        return Err(OchError::storage(format!("flow {flow_id} not found")));
+    };
+
+    let req_ct = detail
+        .request_headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.as_str());
+    let res_ct = detail
+        .summary
+        .content_type
+        .as_deref()
+        .or_else(|| {
+            detail
+                .response_headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.as_str())
+        });
+
+    let active_ct = res_ct.or(req_ct);
+    let is_connect_stream = active_ct
+        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("application/connect+"));
+    let is_connect_unary = active_ct
+        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("application/proto"));
+    let is_grpc = is_grpc_or_connect_content_type(active_ct);
+    let protocol = if is_connect_stream || is_connect_unary {
+        "ConnectRPC"
+    } else if is_grpc {
+        "gRPC"
+    } else {
+        "HTTP"
+    }
+    .to_string();
+
+    let authority = format!("{}:{}", detail.summary.host, detail.summary.port);
+    let path_clean = detail
+        .summary
+        .path
+        .split('?')
+        .next()
+        .unwrap_or(&detail.summary.path)
+        .to_string();
+
+    let req_enc = detail
+        .request_headers
+        .iter()
+        .find(|h| {
+            h.name.eq_ignore_ascii_case(if is_connect_stream {
+                "connect-content-encoding"
+            } else {
+                "grpc-encoding"
+            })
+        })
+        .map(|h| h.value.as_str());
+    let res_enc = detail
+        .response_headers
+        .iter()
+        .find(|h| {
+            h.name.eq_ignore_ascii_case(if is_connect_stream {
+                "connect-content-encoding"
+            } else {
+                "grpc-encoding"
+            })
+        })
+        .map(|h| h.value.as_str());
+
+    let mut request_frames = Vec::new();
+    let mut response_frames = Vec::new();
+    let mut connect_end_stream = None;
+    let mut best_tier: Option<String> = None;
+
+    if let Some(ref handle) = detail.request_body
+        && handle.raw_size > 0
+    {
+        let raw = storage
+            .l3()
+            .read_slice(handle, 0, handle.raw_size.min(4 * 1024 * 1024) as usize)
+            .unwrap_or_default();
+        let raw_frames = if is_connect_stream {
+            decode_connect_stream(&raw, req_enc)
+                .map(|d| d.frames)
+                .unwrap_or_default()
+        } else if is_connect_unary {
+            vec![och_proto::LengthPrefixedFrame {
+                flags: 0,
+                compressed: false,
+                payload: raw,
+            }]
+        } else {
+            let mut dec = GrpcFrameDecoder::new(req_enc);
+            dec.push(&raw).unwrap_or_default()
+        };
+        for (idx, frame) in raw_frames.into_iter().enumerate() {
+            let decoded =
+                proto.decode_rpc_message(Some(&authority), &path_clean, false, &frame.payload);
+            best_tier = pick_best_tier(best_tier, &decoded.decode_tier);
+            let value = if redacted {
+                redact_json_value(redactor, &decoded.value)
+            } else {
+                decoded.value
+            };
+            let json_text =
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+            request_frames.push(GrpcMessageFrameInfo {
+                index: idx as u32,
+                direction: "request".to_string(),
+                decode_tier: decoded.decode_tier,
+                message_type: decoded.message_type,
+                compressed: frame.compressed,
+                raw_len: frame.payload.len() as u64,
+                json_text,
+            });
+        }
+    }
+
+    if let Some(ref handle) = detail.response_body
+        && handle.raw_size > 0
+    {
+        let raw = storage
+            .l3()
+            .read_slice(handle, 0, handle.raw_size.min(4 * 1024 * 1024) as usize)
+            .unwrap_or_default();
+        let raw_frames = if is_connect_stream {
+            match decode_connect_stream(&raw, res_enc) {
+                Ok(d) => {
+                    if let Some(es) = d.end_stream {
+                        let meta_val = serde_json::to_value(&es.metadata)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        let meta_val = if redacted {
+                            redact_json_value(redactor, &meta_val)
+                        } else {
+                            meta_val
+                        };
+                        connect_end_stream = Some(ConnectEndStreamInfo {
+                            error_code: es.error.as_ref().map(|e| e.code.clone()),
+                            error_message: es.error.as_ref().map(|e| {
+                                if redacted {
+                                    redactor.redact_text(&e.message)
+                                } else {
+                                    e.message.clone()
+                                }
+                            }),
+                            metadata_json: serde_json::to_string_pretty(&meta_val)
+                                .unwrap_or_else(|_| "{}".to_string()),
+                        });
+                    }
+                    d.frames
+                }
+                Err(_) => Vec::new(),
+            }
+        } else if is_connect_unary {
+            vec![och_proto::LengthPrefixedFrame {
+                flags: 0,
+                compressed: false,
+                payload: raw,
+            }]
+        } else {
+            let mut dec = GrpcFrameDecoder::new(res_enc);
+            dec.push(&raw).unwrap_or_default()
+        };
+        for (idx, frame) in raw_frames.into_iter().enumerate() {
+            let decoded =
+                proto.decode_rpc_message(Some(&authority), &path_clean, true, &frame.payload);
+            best_tier = pick_best_tier(best_tier, &decoded.decode_tier);
+            let value = if redacted {
+                redact_json_value(redactor, &decoded.value)
+            } else {
+                decoded.value
+            };
+            let json_text =
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+            response_frames.push(GrpcMessageFrameInfo {
+                index: idx as u32,
+                direction: "response".to_string(),
+                decode_tier: decoded.decode_tier,
+                message_type: decoded.message_type,
+                compressed: frame.compressed,
+                raw_len: frame.payload.len() as u64,
+                json_text,
+            });
+        }
+    }
+
+    let decode_tier = best_tier.unwrap_or_else(|| "wire_heuristic".to_string());
+    if decode_tier == "wire_heuristic" && is_grpc {
+        proto.prefetch_reflection(authority.clone(), path_clean.clone());
+    }
+
+    let mut status_summary = extract_grpc_status_summary(
+        &detail.response_headers,
+        &detail.response_trailers,
+        Some(&authority),
+        Some(proto),
+    );
+    if redacted && let Some(ref mut ss) = status_summary {
+        if let Some(ref msg) = ss.message {
+            ss.message = Some(redactor.redact_text(msg));
+        }
+        for d in &mut ss.details {
+            d.value = redact_json_value(redactor, &d.value);
+        }
+    }
+
+    let response_trailers = if redacted {
+        redactor.redact_headers(&detail.response_trailers)
+    } else {
+        detail.response_trailers
+    };
+
+    Ok(GrpcFlowInspection {
+        flow_id: flow_id.as_u64(),
+        protocol,
+        service_method: path_clean,
+        decode_tier,
+        request_frames,
+        response_frames,
+        response_trailers,
+        status_summary,
+        connect_end_stream,
+        proto_loaded_files: proto.registry().loaded_file_count() as u32,
+    })
+}
+
+fn pick_best_tier(current: Option<String>, next: &str) -> Option<String> {
+    let rank = |s: &str| match s {
+        "protox" => 3,
+        "reflection" => 2,
+        _ => 1,
+    };
+    match current {
+        Some(ref c) if rank(c) >= rank(next) => current,
+        _ => Some(next.to_string()),
+    }
+}
+
+pub(crate) async fn execute_compose_draft_wrapper(
+    proxy_addr: SocketAddr,
+    ca: &CertificateAuthority,
+    storage: &StorageEngine,
+    replay_map: &Mutex<std::collections::HashMap<String, FlowId>>,
+    draft: ComposeDraft,
+) -> Result<FlowSummary, OchError> {
+    execute_compose_draft(proxy_addr, ca, storage, replay_map, draft).await
+}
+
+pub(crate) async fn export_curl_with_deps(
+    storage: &StorageEngine,
+    redactor: &och_redact::Redactor,
+    flow_id: FlowId,
+    redacted: bool,
+) -> Result<String, OchError> {
+    let mut detail = storage.get_flow_detail(flow_id).await?;
+    if detail.is_none() {
+        let _ = storage.flush().await;
+        detail = storage.get_flow_detail(flow_id).await?;
+    }
+    let Some(mut detail) = detail else {
+        return Err(OchError::invalid_input(format!("flow {flow_id} not found")));
+    };
+    if redacted {
+        detail.url = redactor.redact_url(&detail.url);
+        detail.summary.path = redactor.redact_url(&detail.summary.path);
+        detail.request_headers = redactor.redact_headers(&detail.request_headers);
+        detail.response_headers = redactor.redact_headers(&detail.response_headers);
+        detail.response_trailers = redactor.redact_headers(&detail.response_trailers);
+    }
+    let mut parts = vec![format!("curl -i -X {}", shell_quote(&detail.summary.method))];
+    parts.push(shell_quote(&detail.url));
+    for h in &detail.request_headers {
+        if matches!(
+            h.name.to_ascii_lowercase().as_str(),
+            "content-length" | "host" | "connection" | "proxy-connection"
+        ) {
+            continue;
+        }
+        parts.push(format!("-H {}", shell_quote(&format!("{}: {}", h.name, h.value))));
+    }
+    if let Some(ref handle) = detail.request_body
+        && handle.raw_size > 0
+    {
+        let slice = storage
+            .l3()
+            .read_slice(handle, 0, handle.raw_size.min(64 * 1024) as usize)?;
+        let mut body_text = String::from_utf8_lossy(&slice).into_owned();
+        if redacted {
+            body_text = redactor.redact_text(&body_text);
+        }
+        parts.push(format!("--data-raw {}", shell_quote(&body_text)));
+    }
+    Ok(parts.join(" \\\n  "))
+}
+
+pub(crate) async fn compose_init_with_deps(
+    storage: &StorageEngine,
+    source_flow_id: Option<FlowId>,
+    curl_text: Option<&str>,
+) -> Result<ComposeDraft, OchError> {
+    if let Some(curl) = curl_text
+        && !curl.trim().is_empty()
+    {
+        return parse_curl_to_draft(curl);
+    }
+    if let Some(fid) = source_flow_id {
+        let mut detail = storage.get_flow_detail(fid).await?;
+        if detail.is_none() {
+            let _ = storage.flush().await;
+            detail = storage.get_flow_detail(fid).await?;
+        }
+        let Some(detail) = detail else {
+            return Err(OchError::invalid_input(format!("flow {fid} not found")));
+        };
+        let body_bytes = if let Some(ref handle) = detail.request_body {
+            storage
+                .l3()
+                .read_slice(handle, 0, handle.raw_size.min(512 * 1024) as usize)
+                .unwrap_or_default()
+        } else {
+            Bytes::new()
+        };
+        let headers = detail
+            .request_headers
+            .into_iter()
+            .filter(|h| {
+                !matches!(
+                    h.name.to_ascii_lowercase().as_str(),
+                    "host" | "content-length" | "connection" | "proxy-connection"
+                )
+            })
+            .map(|h| ComposeHeader {
+                name: h.name,
+                value: h.value,
+                enabled: true,
+            })
+            .collect();
+        return Ok(ComposeDraft {
+            method: detail.summary.method,
+            url: detail.url,
+            headers,
+            body_text: String::from_utf8_lossy(&body_bytes).into_owned(),
+        });
+    }
+    Ok(ComposeDraft {
+        method: "GET".to_string(),
+        url: "https://api.example.com/v1/health".to_string(),
+        headers: vec![ComposeHeader {
+            name: "Accept".to_string(),
+            value: "application/json".to_string(),
+            enabled: true,
+        }],
+        body_text: String::new(),
+    })
+}

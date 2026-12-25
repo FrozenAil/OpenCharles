@@ -1,27 +1,41 @@
+use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
-use http::{Method, Request, Response, StatusCode};
+use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use och_core::{BodyPart, FlowId, OchError, now_epoch_ms};
+use och_ai::{AiTraceFilter, AiTraceStore, diff_prompts};
+use och_cert::CertificateAuthority;
+use och_core::{BodyPart, FlowId, OchError, ViewportQuery, now_epoch_ms};
+use och_mcp::ReplayFlowParams;
 use och_proto::{ProtoService, StreamFrameStore};
 use och_proxy::{BreakpointEdit, BreakpointQueue, BreakpointResolution};
-use och_rules::{RuleEngine, RuleEntry, RuleToolKind};
+use och_redact::Redactor;
+use och_rules::{RuleEngine, RuleEntry, RuleToolKind, SslProxyingConfig};
 use och_script::ScriptPool;
 use och_storage::StorageEngine;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
+
+use crate::desktop_ops::{
+    BlobWindow, CasBlobWindow, ComposeDraft, build_ca_trust_info, build_lan_pairing_info,
+    compose_init_with_deps, execute_compose_draft_wrapper, export_curl_with_deps,
+    inspect_grpc_flow_with_deps, read_stream_frames_with_deps,
+};
+use crate::execute_replay_flow;
 
 /// Discovery record written to `<data_dir>/run/daemon.json` (`0600`) while `opencharlesd` runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +56,14 @@ pub struct ControlApiState {
     pub auth_token: String,
     pub proxy_addr: Arc<parking_lot::RwLock<SocketAddr>>,
     pub mcp_addr: Arc<parking_lot::RwLock<Option<SocketAddr>>>,
-    pub allow_lan: Arc<std::sync::atomic::AtomicBool>,
+    pub allow_lan: Arc<AtomicBool>,
+    pub ca: Arc<CertificateAuthority>,
+    pub ca_cert_path: PathBuf,
+    pub ai_traces: Arc<AiTraceStore>,
+    pub strip_alt_svc: Arc<AtomicBool>,
+    pub replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
+    pub viewport_query: Arc<parking_lot::RwLock<ViewportQuery>>,
+    pub query_seq: Arc<AtomicU64>,
     pub storage: Arc<StorageEngine>,
     pub rules: Arc<RuleEngine>,
     pub breakpoints: Arc<BreakpointQueue>,
@@ -81,6 +102,300 @@ impl ControlApiHandle {
         if let Some(ref p) = self.daemon_json_path {
             let _ = fs::remove_file(p);
         }
+    }
+}
+
+/// Loopback HTTP/1.1 Bearer client connecting a desktop shell to an already-running `opencharlesd`.
+#[derive(Debug, Clone)]
+pub struct RemoteDaemonClient {
+    discovery: DaemonDiscovery,
+    control_addr: SocketAddr,
+    auth_header: String,
+}
+
+impl RemoteDaemonClient {
+    pub fn new(discovery: DaemonDiscovery, control_addr: SocketAddr) -> Self {
+        let auth_header = format!("Bearer {}", discovery.auth_token);
+        Self {
+            discovery,
+            control_addr,
+            auth_header,
+        }
+    }
+
+    pub fn discovery(&self) -> &DaemonDiscovery {
+        &self.discovery
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.discovery.pid
+    }
+
+    pub fn proxy_addr(&self) -> &str {
+        &self.discovery.proxy_addr
+    }
+
+    pub fn control_addr(&self) -> SocketAddr {
+        self.control_addr
+    }
+
+    pub fn mcp_addr(&self) -> Option<&str> {
+        self.discovery.mcp_addr.as_deref()
+    }
+
+    async fn send_raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Bytes,
+        timeout: Duration,
+    ) -> Result<(StatusCode, HeaderMap, Bytes), OchError> {
+        let auth = self.auth_header.clone();
+        let addr = self.control_addr;
+        let uri = path_and_query.to_string();
+        let fut = async move {
+            let stream = TcpStream::connect(addr).await?;
+            let _ = stream.set_nodelay(true);
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| OchError::proxy(format!("daemon control handshake failed: {e}")))?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(http::header::HOST, addr.to_string())
+                .header(AUTHORIZATION, auth);
+            if !body.is_empty() {
+                builder = builder.header(CONTENT_TYPE, "application/json");
+            }
+            let req = builder
+                .body(Full::new(body))
+                .map_err(|e| OchError::proxy(format!("daemon request build failed: {e}")))?;
+            let res = sender
+                .send_request(req)
+                .await
+                .map_err(|e| OchError::proxy(format!("daemon control request failed: {e}")))?;
+            let status = res.status();
+            let headers = res.headers().clone();
+            let data = res
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| OchError::proxy(format!("daemon control response read failed: {e}")))?
+                .to_bytes();
+            Ok((status, headers, data))
+        };
+        tokio::time::timeout(timeout, fut)
+            .await
+            .map_err(|_| OchError::proxy("daemon control API request timed out"))?
+    }
+
+    pub async fn health(&self, timeout: Duration) -> Result<Value, OchError> {
+        let (status, _, data) = self
+            .send_raw(Method::GET, "/v1/health", Bytes::new(), timeout)
+            .await?;
+        if !status.is_success() {
+            return Err(OchError::proxy(format!("daemon health check failed: {status}")));
+        }
+        serde_json::from_slice(&data)
+            .map_err(|e| OchError::protocol(format!("invalid daemon health JSON: {e}")))
+    }
+
+    pub async fn get_bytes(&self, path_and_query: &str) -> Result<(HeaderMap, Bytes), OchError> {
+        let (status, headers, data) = self
+            .send_raw(
+                Method::GET,
+                path_and_query,
+                Bytes::new(),
+                Duration::from_secs(5),
+            )
+            .await?;
+        if !status.is_success() {
+            let msg = String::from_utf8_lossy(&data);
+            return Err(OchError::proxy(format!(
+                "daemon GET {path_and_query} returned {status}: {msg}"
+            )));
+        }
+        Ok((headers, data))
+    }
+
+    pub async fn post_rpc_value(&self, method: &str, params: &Value) -> Result<Value, OchError> {
+        let body = serde_json::to_vec(params)
+            .map_err(|e| OchError::invalid_input(format!("serialize RPC params: {e}")))?;
+        let (status, _, data) = self
+            .send_raw(
+                Method::POST,
+                &format!("/v1/rpc/{method}"),
+                Bytes::from(body),
+                Duration::from_secs(15),
+            )
+            .await?;
+        if !status.is_success() {
+            let err_val: Value = serde_json::from_slice(&data).unwrap_or_else(|_| json!({}));
+            let msg = err_val
+                .get("error")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| String::from_utf8_lossy(&data).into_owned());
+            return Err(OchError::proxy(format!("daemon RPC {method} failed: {msg}")));
+        }
+        serde_json::from_slice(&data)
+            .map_err(|e| OchError::protocol(format!("invalid RPC {method} response JSON: {e}")))
+    }
+
+    pub async fn post_rpc<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Result<T, OchError> {
+        let val = self.post_rpc_value(method, params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| OchError::protocol(format!("decode RPC {method} payload failed: {e}")))
+    }
+
+    pub async fn set_viewport_query_and_fetch(
+        &self,
+        query: &ViewportQuery,
+    ) -> Result<Bytes, OchError> {
+        let body = serde_json::to_vec(query)
+            .map_err(|e| OchError::invalid_input(format!("serialize viewport query: {e}")))?;
+        let (status, _, data) = self
+            .send_raw(
+                Method::POST,
+                "/v1/viewport/query",
+                Bytes::from(body),
+                Duration::from_secs(5),
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(OchError::proxy(format!(
+                "daemon viewport query failed: {status}"
+            )));
+        }
+        Ok(data)
+    }
+
+    /// Fetches a single `OCHV v1.1` viewport frame snapshot from `/v1/viewport/stream`.
+    pub async fn fetch_viewport_frame(&self) -> Result<Bytes, OchError> {
+        let (_, data) = self.get_bytes("/v1/viewport/stream").await?;
+        if data.len() >= 4 {
+            let len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+            if data.len() >= 4 + len {
+                return Ok(data.slice(4..4 + len));
+            }
+        }
+        Ok(data)
+    }
+
+    pub async fn read_flow_blob_window(
+        &self,
+        flow_id: FlowId,
+        part: BodyPart,
+        offset: u64,
+        limit: usize,
+        redact: bool,
+    ) -> Result<BlobWindow, OchError> {
+        let part_str = match part {
+            BodyPart::Request => "request",
+            BodyPart::Response => "response",
+        };
+        let path = format!(
+            "/v1/blob/flow/{}/{part_str}?offset={offset}&limit={limit}&redact={}",
+            flow_id.as_u64(),
+            if redact { "1" } else { "0" }
+        );
+        let (headers, bytes) = self.get_bytes(&path).await?;
+        let raw_size = headers
+            .get("x-och-raw-size")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(bytes.len() as u64);
+        let captured_size = headers
+            .get("x-och-captured-size")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(raw_size);
+        let truncated = headers
+            .get("x-och-truncated")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s == "true");
+        let content_type = headers
+            .get("x-och-content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        Ok(BlobWindow {
+            bytes,
+            content_type,
+            raw_size,
+            captured_size,
+            truncated,
+        })
+    }
+
+    pub async fn read_cas_blob_window(
+        &self,
+        hash_hex: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<CasBlobWindow, OchError> {
+        let path = format!("/v1/blob/cas/{hash_hex}?offset={offset}&limit={limit}");
+        let (headers, bytes) = self.get_bytes(&path).await?;
+        let total_size = headers
+            .get("x-och-raw-size")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(bytes.len() as u64);
+        Ok(CasBlobWindow { bytes, total_size })
+    }
+}
+
+/// Probes `<data_dir>/run/daemon.json` and returns a live [`RemoteDaemonClient`] if healthy.
+/// Removes stale `daemon.json` files when the recorded PID is dead or health check fails.
+pub async fn probe_existing_daemon(data_dir: &Path) -> Option<RemoteDaemonClient> {
+    let daemon_path = data_dir.join("run").join("daemon.json");
+    let raw = fs::read_to_string(&daemon_path).ok()?;
+    let Ok(disc) = serde_json::from_str::<DaemonDiscovery>(&raw) else {
+        let _ = fs::remove_file(&daemon_path);
+        return None;
+    };
+    let Ok(control_addr) = disc.control_addr.parse::<SocketAddr>() else {
+        let _ = fs::remove_file(&daemon_path);
+        return None;
+    };
+    if !control_addr.ip().is_loopback() || !is_pid_alive(disc.pid) {
+        let _ = fs::remove_file(&daemon_path);
+        return None;
+    }
+    let client = RemoteDaemonClient::new(disc, control_addr);
+    if client.health(Duration::from_millis(150)).await.is_ok() {
+        Some(client)
+    } else {
+        let _ = fs::remove_file(&daemon_path);
+        None
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // Signal 0 checks existence without sending any signal.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        err.raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
     }
 }
 
@@ -215,7 +530,6 @@ async fn handle_control_request(
     }
 
     if method == Method::GET && path == "/v1/viewport/stream" {
-        // Return a single length-prefixed OCHV v1.1 frame snapshot for simple HTTP polling/attach.
         let frame = (state.current_frame)();
         let mut out = Vec::with_capacity(4 + frame.len());
         out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
@@ -225,6 +539,24 @@ async fn handle_control_request(
             .header(CONTENT_TYPE, "application/octet-stream")
             .body(Full::new(Bytes::from(out)))
             .expect("valid viewport stream response");
+    }
+
+    if method == Method::POST && path == "/v1/viewport/query" {
+        let body = req
+            .into_body()
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
+        let query: ViewportQuery = serde_json::from_slice(&body).unwrap_or_default();
+        *state.viewport_query.write() = query;
+        state.query_seq.fetch_add(1, Ordering::Release);
+        let frame = (state.current_frame)();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(Full::new(frame))
+            .expect("valid viewport query response");
     }
 
     if method == Method::GET && path.starts_with("/v1/blob/flow/") {
@@ -255,10 +587,15 @@ async fn handle_control_request(
                     .flatten();
             }
             if let Some(d) = detail {
-                let handle = match part {
-                    BodyPart::Request => d.request_body,
-                    BodyPart::Response => d.response_body,
+                let (handle, headers) = match part {
+                    BodyPart::Request => (d.request_body, d.request_headers),
+                    BodyPart::Response => (d.response_body, d.response_headers),
                 };
+                let content_type = headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+                    .map(|h| h.value.clone())
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
                 let (raw_size, bytes) = match handle {
                     Some(h) => {
                         let raw_size = h.raw_size;
@@ -271,7 +608,7 @@ async fn handle_control_request(
                     }
                     None => (0, Bytes::new()),
                 };
-                return build_blob_response(bytes, raw_size, offset, redact);
+                return build_blob_response(bytes, raw_size, offset, redact, Some(&content_type));
             }
         }
         return json_response(StatusCode::NOT_FOUND, &json!({ "error": "blob not found" }));
@@ -282,7 +619,7 @@ async fn handle_control_request(
         let (offset, limit, redact) = parse_blob_query(&query_str);
         match state.storage.l3().read_cas_slice(hash, offset, limit) {
             Ok((bytes, total_size)) => {
-                return build_blob_response(bytes, total_size, offset, redact);
+                return build_blob_response(bytes, total_size, offset, redact, None);
             }
             Err(_) => {
                 return json_response(StatusCode::NOT_FOUND, &json!({ "error": "cas blob not found" }));
@@ -313,6 +650,7 @@ async fn dispatch_rpc(
     params: Value,
     state: &ControlApiState,
 ) -> Response<Full<Bytes>> {
+    let redactor = Redactor::new();
     match method {
         "status" => json_response(
             StatusCode::OK,
@@ -325,6 +663,167 @@ async fn dispatch_rpc(
                 "proto_files_loaded": state.proto.registry().loaded_file_count(),
             }),
         ),
+        "host_info" => {
+            let rules = state.rules.get_config();
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "proxy_addr": state.proxy_addr.read().to_string(),
+                    "mcp_addr": state.mcp_addr.read().map(|a| a.to_string()),
+                    "recording": state.storage.is_recording(),
+                    "allow_lan": state.allow_lan.load(Ordering::Acquire),
+                    "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
+                    "l1_count": state.storage.l1().len(),
+                    "pending_breakpoints": state.breakpoints.pending_count(),
+                    "proto_loaded_files": state.proto.registry().loaded_file_count(),
+                    "rules": rules,
+                }),
+            )
+        }
+        "recording_set" => {
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let res = state.storage.set_recording(enabled);
+            json_response(StatusCode::OK, &json!({ "recording": res }))
+        }
+        "flow_detail" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let redacted = params
+                .get("redacted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut detail = match state.storage.get_flow_detail(FlowId(flow_id)).await {
+                Ok(d) => d,
+                Err(e) => {
+                    return json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &json!({ "error": e.to_string() }),
+                    );
+                }
+            };
+            if detail.is_none() {
+                let _ = state.storage.flush().await;
+                detail = state
+                    .storage
+                    .get_flow_detail(FlowId(flow_id))
+                    .await
+                    .ok()
+                    .flatten();
+            }
+            if let Some(ref mut d) = detail
+                && redacted
+            {
+                d.url = redactor.redact_url(&d.url);
+                d.summary.path = redactor.redact_url(&d.summary.path);
+                d.request_headers = redactor.redact_headers(&d.request_headers);
+                d.response_headers = redactor.redact_headers(&d.response_headers);
+                d.response_trailers = redactor.redact_headers(&d.response_trailers);
+                d.request_preview = redactor.redact_text(&d.request_preview);
+                d.response_preview = redactor.redact_text(&d.response_preview);
+            }
+            let ai_provider = state
+                .ai_traces
+                .get(FlowId(flow_id))
+                .map(|r| crate::desktop_ops::format_provider_name_pub(r.provider));
+            json_response(
+                StatusCode::OK,
+                &json!({ "detail": detail, "ai_provider": ai_provider }),
+            )
+        }
+        "flow_search_fts" => {
+            let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+            match state.storage.search_fts(query, limit).await {
+                Ok(ids) => {
+                    let nums: Vec<u64> = ids.into_iter().map(|i| i.as_u64()).collect();
+                    json_response(StatusCode::OK, &json!({ "ids": nums }))
+                }
+                Err(e) => json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &json!({ "error": e.to_string() }),
+                ),
+            }
+        }
+        "grpc_inspect" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let redacted = params
+                .get("redacted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match inspect_grpc_flow_with_deps(
+                &state.storage,
+                &state.proto,
+                &redactor,
+                FlowId(flow_id),
+                redacted,
+            )
+            .await
+            {
+                Ok(info) => json_response(StatusCode::OK, &info),
+                Err(e) => json_response(StatusCode::NOT_FOUND, &json!({ "error": e.to_string() })),
+            }
+        }
+        "ca_trust_info" => {
+            json_response(StatusCode::OK, &build_ca_trust_info(&state.ca, &state.ca_cert_path))
+        }
+        "lan_pairing_info" => json_response(
+            StatusCode::OK,
+            &build_lan_pairing_info(
+                &state.ca,
+                *state.proxy_addr.read(),
+                state.allow_lan.load(Ordering::Acquire),
+            ),
+        ),
+        "ssl_get" => json_response(
+            StatusCode::OK,
+            &json!({
+                "ssl_proxying": state.rules.get_config().ssl_proxying,
+                "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
+                "pinned": state.rules.list_pinned_hosts(),
+            }),
+        ),
+        "ssl_update" => {
+            if let Some(strip) = params.get("strip_alt_svc").and_then(Value::as_bool) {
+                state.strip_alt_svc.store(strip, Ordering::Release);
+            }
+            let cfg: Result<SslProxyingConfig, _> = serde_json::from_value(
+                params.get("ssl_proxying").cloned().unwrap_or(Value::Null),
+            );
+            match cfg {
+                Ok(ssl_cfg) => match state.rules.update_ssl_proxying(ssl_cfg) {
+                    Ok(updated) => json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "ssl_proxying": updated,
+                            "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
+                            "pinned": state.rules.list_pinned_hosts(),
+                        }),
+                    ),
+                    Err(e) => {
+                        json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() }))
+                    }
+                },
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "ssl_quick_toggle" => {
+            let host = params.get("host").and_then(Value::as_str).unwrap_or("");
+            let port = params.get("port").and_then(Value::as_u64).map(|p| p as u16);
+            let enable = params.get("enable").and_then(Value::as_bool).unwrap_or(true);
+            match state.rules.quick_toggle_ssl_host(host, port, enable) {
+                Ok(updated) => json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "ssl_proxying": updated,
+                        "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
+                        "pinned": state.rules.list_pinned_hosts(),
+                    }),
+                ),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
         "rules_list" => json_response(StatusCode::OK, &state.rules.get_config()),
         "rules_upsert" => match serde_json::from_value::<RuleEntry>(params) {
             Ok(entry) => match state.rules.upsert_rule(entry) {
@@ -333,6 +832,51 @@ async fn dispatch_rpc(
             },
             Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
         },
+        "rules_delete" => {
+            let rule_id = params.get("rule_id").and_then(Value::as_str).unwrap_or("");
+            match state.rules.delete_rule(rule_id) {
+                Ok(deleted) => json_response(StatusCode::OK, &json!({ "ok": deleted })),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "rules_reorder" => {
+            let tool: Result<RuleToolKind, _> =
+                serde_json::from_value(params.get("tool").cloned().unwrap_or(Value::Null));
+            let ordered_ids: Vec<String> = params
+                .get("ordered_ids")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            match tool {
+                Ok(t) => match state.rules.reorder_rules(t, &ordered_ids) {
+                    Ok(()) => json_response(StatusCode::OK, &json!({ "ok": true })),
+                    Err(e) => {
+                        json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() }))
+                    }
+                },
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "rules_test" => {
+            let m = params.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            let headers: Vec<och_core::HeaderPair> = params
+                .get("headers")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            match state.rules.test_url_match(m, url, &headers) {
+                Ok(res) => json_response(StatusCode::OK, &res),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "rules_import_xml" => {
+            let xml = params.get("xml").and_then(Value::as_str).unwrap_or("");
+            match state.rules.import_charles_xml_merge(xml) {
+                Ok(rep) => json_response(StatusCode::OK, &rep),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
         "rules_set_tool_enabled" => {
             let tool: Result<RuleToolKind, _> =
                 serde_json::from_value(params.get("tool").cloned().unwrap_or(Value::Null));
@@ -347,7 +891,11 @@ async fn dispatch_rpc(
         }
         "breakpoints_list" => json_response(
             StatusCode::OK,
-            &json!({ "pending": state.breakpoints.list_pending() }),
+            &json!({
+                "pending": state.breakpoints.list_pending(),
+                "overflow_bypassed": state.breakpoints.overflow_bypassed_count(),
+                "timed_out": state.breakpoints.timed_out_count(),
+            }),
         ),
         "breakpoints_resolve" => {
             let action = params.get("action").and_then(Value::as_str).unwrap_or("");
@@ -386,7 +934,18 @@ async fn dispatch_rpc(
             let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
             let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-            match state.frame_store.read_frames(FlowId(flow_id), offset, limit.min(500)) {
+            let redacted = params
+                .get("redacted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match read_stream_frames_with_deps(
+                &state.frame_store,
+                &redactor,
+                FlowId(flow_id),
+                offset,
+                limit,
+                redacted,
+            ) {
                 Ok((total, frames)) => json_response(
                     StatusCode::OK,
                     &json!({ "total": total, "frames": frames }),
@@ -401,6 +960,11 @@ async fn dispatch_rpc(
                 json_response(StatusCode::OK, &json!({ "logs": state.scripts.logs().list_all() }))
             }
         }
+        "script_logs_clear" => {
+            let rule_id = params.get("rule_id").and_then(Value::as_str);
+            state.scripts.logs().clear(rule_id);
+            json_response(StatusCode::OK, &json!({ "ok": true }))
+        }
         "proto_status" => json_response(
             StatusCode::OK,
             &json!({
@@ -409,6 +973,150 @@ async fn dispatch_rpc(
                 "last_error": state.proto.registry().last_error(),
             }),
         ),
+        "proto_set_workspace" => {
+            let roots: Vec<PathBuf> = params
+                .get("roots")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let files: Vec<PathBuf> = params
+                .get("files")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            match state.proto.set_workspace(roots, files) {
+                Ok(loaded) => json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "config": state.proto.registry().config(),
+                        "loaded_files": loaded,
+                        "last_error": state.proto.registry().last_error(),
+                    }),
+                ),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "proto_reload" => match state.proto.reload() {
+            Ok(loaded) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "config": state.proto.registry().config(),
+                    "loaded_files": loaded,
+                    "last_error": state.proto.registry().last_error(),
+                }),
+            ),
+            Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+        },
+        "ai_get_trace" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            json_response(
+                StatusCode::OK,
+                &json!({ "trace": state.ai_traces.get(FlowId(flow_id)) }),
+            )
+        }
+        "ai_list_traces" => {
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+            let traces = state.ai_traces.list(&AiTraceFilter {
+                limit: Some(limit),
+                ..AiTraceFilter::default()
+            });
+            json_response(StatusCode::OK, &json!({ "traces": traces }))
+        }
+        "ai_diff_prompts" => {
+            let base_id = params.get("base_flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let target_id = params
+                .get("target_flow_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let ba = state.ai_traces.get(FlowId(base_id)).and_then(|r| r.prompt);
+            let tb = state
+                .ai_traces
+                .get(FlowId(target_id))
+                .and_then(|r| r.prompt);
+            if let (Some(pa), Some(pb)) = (ba, tb) {
+                let report = diff_prompts(&pa, &pb);
+                json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "report": report,
+                        "base_prompt": pa,
+                        "target_prompt": pb,
+                    }),
+                )
+            } else {
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({ "error": "AI prompt missing for one or both flows" }),
+                )
+            }
+        }
+        "flow_replay" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let addr = *state.proxy_addr.read();
+            match execute_replay_flow(
+                addr,
+                &state.ca,
+                &state.storage,
+                &state.replay_map,
+                ReplayFlowParams {
+                    flow_id,
+                    method: None,
+                    path: None,
+                    override_headers: Vec::new(),
+                    body: None,
+                },
+            )
+            .await
+            {
+                Ok(summary) => json_response(StatusCode::OK, &summary),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "compose_init" => {
+            let source_flow_id = params
+                .get("source_flow_id")
+                .and_then(Value::as_u64)
+                .map(FlowId);
+            let curl_text = params.get("curl_text").and_then(Value::as_str);
+            match compose_init_with_deps(&state.storage, source_flow_id, curl_text).await {
+                Ok(draft) => json_response(StatusCode::OK, &draft),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "compose_execute" => {
+            let draft: Result<ComposeDraft, _> = serde_json::from_value(params);
+            match draft {
+                Ok(d) => {
+                    let addr = *state.proxy_addr.read();
+                    match execute_compose_draft_wrapper(
+                        addr,
+                        &state.ca,
+                        &state.storage,
+                        &state.replay_map,
+                        d,
+                    )
+                    .await
+                    {
+                        Ok(summary) => json_response(StatusCode::OK, &summary),
+                        Err(e) => {
+                            json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() }))
+                        }
+                    }
+                }
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
+        "export_curl" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let redacted = params
+                .get("redacted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match export_curl_with_deps(&state.storage, &redactor, FlowId(flow_id), redacted).await {
+                Ok(cmd) => json_response(StatusCode::OK, &json!({ "curl": cmd })),
+                Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+            }
+        }
         "session_clear" => {
             let cleared = state.storage.l1().clear();
             let _ = state.storage.l2().clear_all().await;
@@ -464,23 +1172,26 @@ fn build_blob_response(
     raw_size: u64,
     offset: u64,
     redact: bool,
+    content_type_meta: Option<&str>,
 ) -> Response<Full<Bytes>> {
     let raw_slice_len = bytes.len();
     let truncated = offset.saturating_add(raw_slice_len as u64) < raw_size;
     let body = if redact && let Ok(text) = std::str::from_utf8(&bytes) {
-        Bytes::from(och_redact::Redactor::new().redact_text(text))
+        Bytes::from(Redactor::new().redact_text(text))
     } else {
         bytes
     };
     let captured_size = body.len();
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/octet-stream")
         .header("X-Och-Raw-Size", raw_size.to_string())
         .header("X-Och-Captured-Size", captured_size.to_string())
-        .header("X-Och-Truncated", if truncated { "true" } else { "false" })
-        .body(Full::new(body))
-        .expect("valid blob response")
+        .header("X-Och-Truncated", if truncated { "true" } else { "false" });
+    if let Some(ct) = content_type_meta {
+        builder = builder.header("X-Och-Content-Type", ct);
+    }
+    builder.body(Full::new(body)).expect("valid blob response")
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

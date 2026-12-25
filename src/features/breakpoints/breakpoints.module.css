@@ -1,0 +1,159 @@
+.shell {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.queueRail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-right: 1px solid var(--och-border-hairline);
+  padding-right: 10px;
+  overflow-y: auto;
+}
+
+.hitItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  color: var(--och-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.hitItem:hover {
+  background: var(--och-bg-hover);
+}
+
+.hitItemActive {
+  border-color: var(--och-badge-paused);
+  background: var(--och-badge-paused-bg);
+}
+
+.hitTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+}
+
+.hitPath {
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.countdownTrack {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--och-border-hairline);
+  overflow: hidden;
+}
+
+.countdownFill {
+  height: 100%;
+  background: var(--och-badge-paused);
+  transition: width 0.25s linear;
+}
+
+.editorPane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.bannerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.notice {
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: var(--och-fs-xs);
+  border: 1px solid var(--och-badge-paused);
+  background: var(--och-badge-paused-bg);
+  color: var(--och-badge-paused);
+}
+
+.infoNotice {
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: var(--och-fs-xs);
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  color: var(--och-text-secondary);
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-secondary);
+}
+
+.headersBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+}
+
+.headerRow {
+  display: grid;
+  grid-template-columns: 180px 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.bodyEditor {
+  flex: 1;
+  min-height: 180px;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 8px;
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-sm);
+}
+
+.footerGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -5,17 +5,24 @@ import {
   events,
   type AiPromptDiffDto,
   type AiTraceDetailDto,
+  type BreakpointEditDto,
+  type BreakpointPendingListDto,
+  type BreakpointRuleDto,
   type CaTrustStatusDto,
   type ComposeDraftDto,
   type FlowDetailDto,
+  type GrpcFlowInspectionDto,
   type HeaderPairDto,
   type HostStatusDto,
   type IpcError,
+  type LanPairingStatusDto,
   type MapLocalRuleDto,
   type MapRemoteRuleDto,
   type McpClientSnippetsDto,
   type McpStatusDto,
   type OchEvent,
+  type ProtoStatusDto,
+  type ProtoWorkspaceDto,
   type RepeatAdvancedReqDto,
   type RepeatSummaryDto,
   type RewriteRuleDto,
@@ -23,11 +30,15 @@ import {
   type RuleSetDto,
   type RuleTestResultDto,
   type RuleToolKindDto,
+  type ScriptLogEntryDto,
+  type ScriptRuleDto,
   type SessionExportReportDto,
   type SessionExportReqDto,
   type SessionImportReportDto,
   type SslProxyingConfigDto,
+  type StreamFramePageDto,
   type SystemProxyStatusDto,
+  type ThrottleConfigDto,
   type ViewportQueryDto,
 } from "../bindings";
 import {
@@ -202,6 +213,12 @@ export const ipc = {
       await unwrap(commands.caExportPem(destPath));
     }
   },
+  lanPairingStatus: async (): Promise<LanPairingStatusDto> =>
+    isTauriRuntime() ? unwrap(commands.lanPairingStatus()) : sharedMockHost.getLanPairingStatus(),
+  setLanAccess: async (allowLan: boolean): Promise<LanPairingStatusDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.setLanAccess(allowLan))
+      : sharedMockHost.setLanAccess(allowLan),
   sslProxyingGet: async (): Promise<SslProxyingConfigDto> =>
     isTauriRuntime() ? unwrap(commands.sslProxyingGet()) : sharedMockHost.getSslConfig(),
   sslProxyingUpdate: async (config: SslProxyingConfigDto): Promise<SslProxyingConfigDto> =>
@@ -239,6 +256,18 @@ export const ipc = {
     isTauriRuntime()
       ? unwrap(commands.rulesUpsertRewrite(rule))
       : sharedMockHost.upsertRewrite(rule),
+  rulesUpsertBreakpoint: async (rule: BreakpointRuleDto): Promise<BreakpointRuleDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.rulesUpsertBreakpoint(rule))
+      : sharedMockHost.upsertBreakpoint(rule),
+  rulesUpsertScript: async (rule: ScriptRuleDto): Promise<ScriptRuleDto> =>
+    isTauriRuntime() ? unwrap(commands.rulesUpsertScript(rule)) : sharedMockHost.upsertScript(rule),
+  throttleGet: async (): Promise<ThrottleConfigDto> =>
+    isTauriRuntime() ? unwrap(commands.throttleGet()) : sharedMockHost.getThrottle(),
+  throttleUpdate: async (config: ThrottleConfigDto): Promise<ThrottleConfigDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.throttleUpdate(config))
+      : sharedMockHost.updateThrottle(config),
   rulesDelete: async (tool: RuleToolKindDto, ruleId: string): Promise<void> => {
     if (isTauriRuntime()) {
       await unwrap(commands.rulesDelete(tool, ruleId));
@@ -268,6 +297,63 @@ export const ipc = {
   rulesExportJson: async (destPath: string): Promise<void> => {
     if (isTauriRuntime()) {
       await unwrap(commands.rulesExportJson(destPath));
+    }
+  },
+  breakpointsListPending: async (): Promise<BreakpointPendingListDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.breakpointsListPending())
+      : sharedMockHost.listPendingBreakpoints(),
+  breakpointsExecute: async (hitId: number, edit: BreakpointEditDto): Promise<boolean> =>
+    isTauriRuntime()
+      ? unwrap(commands.breakpointsExecute(hitId, edit))
+      : sharedMockHost.executeBreakpoint(hitId, edit),
+  breakpointsAbort: async (hitId: number): Promise<boolean> =>
+    isTauriRuntime()
+      ? unwrap(commands.breakpointsAbort(hitId))
+      : sharedMockHost.abortBreakpoint(hitId),
+  breakpointsExecuteAll: async (): Promise<number> =>
+    isTauriRuntime()
+      ? unwrap(commands.breakpointsExecuteAll())
+      : sharedMockHost.executeAllBreakpoints(),
+  breakpointsAbortAll: async (): Promise<number> =>
+    isTauriRuntime()
+      ? unwrap(commands.breakpointsAbortAll())
+      : sharedMockHost.abortAllBreakpoints(),
+  protoStatus: async (): Promise<ProtoStatusDto> =>
+    isTauriRuntime() ? unwrap(commands.protoStatus()) : sharedMockHost.getProtoStatus(),
+  protoSetWorkspace: async (workspace: ProtoWorkspaceDto): Promise<ProtoStatusDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.protoSetWorkspace(workspace))
+      : sharedMockHost.setProtoWorkspace(workspace),
+  protoReload: async (): Promise<ProtoStatusDto> =>
+    isTauriRuntime() ? unwrap(commands.protoReload()) : sharedMockHost.reloadProto(),
+  grpcInspectFlow: async (
+    flowId: number,
+    redactedPreview: boolean,
+  ): Promise<GrpcFlowInspectionDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.grpcInspectFlow(flowId, redactedPreview))
+      : sharedMockHost.inspectGrpcFlow(flowId, redactedPreview),
+  framesRead: async (
+    flowId: number,
+    offset: number,
+    limit: number,
+    redactedPreview: boolean,
+  ): Promise<StreamFramePageDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.framesRead(flowId, offset, limit, redactedPreview))
+      : sharedMockHost.readStreamFrames(flowId, offset, limit, redactedPreview),
+  scriptGetDts: async (): Promise<string> =>
+    isTauriRuntime() ? unwrap(commands.scriptGetDts()) : sharedMockHost.getScriptDts(),
+  scriptLogsList: async (ruleId: string | null): Promise<ScriptLogEntryDto[]> =>
+    isTauriRuntime()
+      ? unwrap(commands.scriptLogsList(ruleId))
+      : sharedMockHost.listScriptLogs(ruleId),
+  scriptLogsClear: async (ruleId: string | null): Promise<void> => {
+    if (isTauriRuntime()) {
+      await unwrap(commands.scriptLogsClear(ruleId));
+    } else {
+      sharedMockHost.clearScriptLogs(ruleId);
     }
   },
   aiGetTrace: async (flowId: number): Promise<AiTraceDetailDto | null> =>
