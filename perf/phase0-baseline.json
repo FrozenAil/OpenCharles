@@ -1,0 +1,67 @@
+{
+  "phase": "phase0",
+  "recorded_at": "2026-12-25",
+  "environment": {
+    "os": "macOS 26.7.3 (25G342)",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_gb": 48,
+    "rustc": "1.100.1",
+    "profile": "release"
+  },
+  "binary_sizes": {
+    "och": "14M",
+    "opencharlesd": "14M"
+  },
+  "benchmarks": {
+    "http": {
+      "mode": "http",
+      "requests": 5000,
+      "concurrency": 50,
+      "isolated_daemon": true,
+      "cold_start_ms": 24.27,
+      "first_exec_cold_start_ms": 610.59,
+      "idle_rss_mb": 6.91,
+      "post_load_rss_mb": 21.50,
+      "peak_rss_mb": 21.50,
+      "direct_rps": 112181,
+      "proxy_rps": 5651,
+      "direct_p50_ms": 0.431,
+      "direct_p95_ms": 0.672,
+      "direct_p99_ms": 0.800,
+      "proxy_p50_ms": 8.655,
+      "proxy_p95_ms": 13.011,
+      "proxy_p99_ms": 15.195,
+      "added_latency_p50_ms": 8.224,
+      "added_latency_p95_ms": 12.339,
+      "added_latency_p99_ms": 14.394
+    },
+    "https_mitm": {
+      "mode": "https_mitm",
+      "requests": 2000,
+      "concurrency": 32,
+      "isolated_daemon": true,
+      "cold_start_ms": 24.48,
+      "idle_rss_mb": 7.17,
+      "post_load_rss_mb": 22.36,
+      "peak_rss_mb": 22.36,
+      "direct_rps": 90994,
+      "proxy_rps": 5246,
+      "direct_p50_ms": 0.302,
+      "direct_p95_ms": 0.431,
+      "direct_p99_ms": 0.490,
+      "proxy_p50_ms": 5.907,
+      "proxy_p95_ms": 9.073,
+      "proxy_p99_ms": 11.916,
+      "added_latency_p50_ms": 5.605,
+      "added_latency_p95_ms": 8.642,
+      "added_latency_p99_ms": 11.426
+    }
+  },
+  "notes": [
+    "First release binary launch took 610.59 ms due to macOS first-exec/code-cache initialization; steady-state isolated opencharlesd startup measured 24.27-24.48 ms.",
+    "Both HTTP and HTTPS MITM sustained >5,200 req/s with idle RSS ~7 MB and peak RSS ~22 MB (well under the 95 MB idle / 250 MB load budgets).",
+    "Proxy latency overhead (P50 5.6-8.2 ms, P99 11.4-14.4 ms) is currently dominated by synchronous L3 zstd temp-file creation/finish/rename per request and response (including 0-byte and <4 KiB payloads) on Tokio worker threads. Offloading L3 persistence off the hot path and skipping CAS files for empty/<=4 KiB bodies is the top Phase 1 optimization to reach the <0.8 ms P99 target."
+  ]
+}

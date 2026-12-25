@@ -1,0 +1,26 @@
+[package]
+name = "och-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "opencharlesd"
+path = "src/bin/opencharlesd.rs"
+
+[dependencies]
+och-core.workspace = true
+och-cert.workspace = true
+och-tls.workspace = true
+och-redact.workspace = true
+och-storage.workspace = true
+och-proxy.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+clap.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

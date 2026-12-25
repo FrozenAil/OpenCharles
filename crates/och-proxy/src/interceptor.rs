@@ -1,0 +1,144 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use http::header::ALT_SVC;
+use http::{Request, Response};
+use http_body_util::combinators::BoxBody;
+use och_core::{FlowId, FlowMeta, InterceptDecision, OchError, TlsMetadata};
+
+pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
+pub type ProxyRequest = Request<ProxyBody>;
+pub type ProxyResponse = Response<ProxyBody>;
+
+/// Connection-level context passed into [`TrafficInterceptor::on_connect`].
+#[derive(Debug, Clone)]
+pub struct ConnectContext {
+    pub flow_id: FlowId,
+    pub target_host: String,
+    pub target_port: u16,
+    pub client_addr: SocketAddr,
+    pub tls: Option<TlsMetadata>,
+}
+
+/// Flow-level context passed into request and response interceptor hooks.
+#[derive(Debug, Clone)]
+pub struct FlowContext {
+    pub meta: FlowMeta,
+}
+
+/// Result returned from request/response interceptor hooks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleVerdict {
+    Continue,
+    RespondImmediate {
+        status: u16,
+        reason: String,
+    },
+    Abort,
+}
+
+/// Interceptor abstraction boundary for SSL Proxying routing, Map/Rewrite, Breakpoints, etc.
+#[async_trait]
+pub trait TrafficInterceptor: Send + Sync {
+    async fn on_connect(&self, ctx: &ConnectContext) -> InterceptDecision;
+
+    async fn on_request(
+        &self,
+        _ctx: &mut FlowContext,
+        _req: &mut ProxyRequest,
+    ) -> Result<RuleVerdict, OchError> {
+        Ok(RuleVerdict::Continue)
+    }
+
+    async fn on_response(
+        &self,
+        _ctx: &mut FlowContext,
+        _res: &mut ProxyResponse,
+    ) -> Result<RuleVerdict, OchError> {
+        Ok(RuleVerdict::Continue)
+    }
+}
+
+/// Default interceptor backed by glob host matching for SSL Proxying and optional `Alt-Svc` stripping.
+pub struct DefaultTrafficInterceptor {
+    mitm_hosts: GlobSet,
+    strip_alt_svc: bool,
+}
+
+impl DefaultTrafficInterceptor {
+    pub fn new(mitm_patterns: &[String], strip_alt_svc: bool) -> Result<Self, OchError> {
+        let mut builder = GlobSetBuilder::new();
+        for pat in mitm_patterns {
+            let trimmed = pat.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let glob = Glob::new(&trimmed)
+                .map_err(|e| OchError::config(format!("invalid MITM host pattern '{pat}': {e}")))?;
+            builder.add(glob);
+        }
+        let mitm_hosts = builder
+            .build()
+            .map_err(|e| OchError::config(format!("failed to compile MITM host globset: {e}")))?;
+        Ok(Self {
+            mitm_hosts,
+            strip_alt_svc,
+        })
+    }
+
+    pub fn strip_alt_svc(&self) -> bool {
+        self.strip_alt_svc
+    }
+
+    pub fn should_mitm(&self, host: &str) -> bool {
+        let normalized = host
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host.trim())
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        self.mitm_hosts.is_match(&normalized)
+    }
+}
+
+#[async_trait]
+impl TrafficInterceptor for DefaultTrafficInterceptor {
+    async fn on_connect(&self, ctx: &ConnectContext) -> InterceptDecision {
+        let effective_host = ctx
+            .tls
+            .as_ref()
+            .and_then(|t| t.sni.as_deref())
+            .unwrap_or(&ctx.target_host);
+        if self.should_mitm(effective_host) || self.should_mitm(&ctx.target_host) {
+            InterceptDecision::MitmInspect
+        } else {
+            InterceptDecision::Tunnel
+        }
+    }
+
+    async fn on_response(
+        &self,
+        _ctx: &mut FlowContext,
+        res: &mut ProxyResponse,
+    ) -> Result<RuleVerdict, OchError> {
+        if self.strip_alt_svc {
+            res.headers_mut().remove(ALT_SVC);
+        }
+        Ok(RuleVerdict::Continue)
+    }
+}
+
+/// Convenience helper for wrapping an interceptor in `Arc`.
+pub fn default_interceptor(
+    mitm_patterns: &[String],
+    strip_alt_svc: bool,
+) -> Result<Arc<dyn TrafficInterceptor>, OchError> {
+    Ok(Arc::new(DefaultTrafficInterceptor::new(
+        mitm_patterns,
+        strip_alt_svc,
+    )?))
+}

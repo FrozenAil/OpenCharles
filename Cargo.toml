@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/och-core",
+    "crates/och-cert",
+    "crates/och-tls",
+    "crates/och-redact",
+    "crates/och-storage",
+    "crates/och-proxy",
+    "crates/och-host",
+    "crates/och-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+och-core = { path = "crates/och-core" }
+och-cert = { path = "crates/och-cert" }
+och-tls = { path = "crates/och-tls" }
+och-redact = { path = "crates/och-redact" }
+och-storage = { path = "crates/och-storage" }
+och-proxy = { path = "crates/och-proxy" }
+och-host = { path = "crates/och-host" }
+
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+async-trait = "0.1"
+parking_lot = "0.12"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "sync",
+    "time",
+    "fs",
+    "signal",
+    "process",
+] }
+http = "1"
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = [
+    "client",
+    "client-legacy",
+    "server",
+    "server-auto",
+    "server-graceful",
+    "http1",
+    "http2",
+    "tokio",
+    "service",
+] }
+http-body-util = "0.1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls-pki-types = { version = "1", features = ["alloc"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+webpki-roots = "1"
+moka = { version = "0.12", features = ["future"] }
+time = { version = "0.3", features = ["formatting", "macros"] }
+md-5 = "0.10"
+sha2 = "0.10"
+blake3 = "1"
+zstd = "0.13"
+rusqlite = { version = "0.44", default-features = false, features = ["cache", "bundled"] }
+regex = "1"
+globset = "0.4"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+libc = "0.2"
+tempfile = "3"

@@ -1,0 +1,19 @@
+[package]
+name = "och-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+och-core.workspace = true
+och-cert.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
+webpki-roots.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+md-5.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true

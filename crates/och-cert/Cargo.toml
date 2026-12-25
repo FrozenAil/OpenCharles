@@ -1,0 +1,18 @@
+[package]
+name = "och-cert"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+och-core.workspace = true
+rcgen.workspace = true
+moka.workspace = true
+time.workspace = true
+rustls-pki-types.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
+rustls-webpki.workspace = true

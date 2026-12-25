@@ -1,0 +1,318 @@
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use och_core::{
+    FlowId, FlowLifecycleEvent, FlowState, FlowSummary, HostTreeNode, SortField, SortOrder,
+    ViewportQuery, ViewportSnapshot,
+};
+use parking_lot::RwLock;
+
+pub const DEFAULT_L1_CAPACITY: usize = 20_000;
+
+struct RingState {
+    order: VecDeque<FlowId>,
+    entries: HashMap<FlowId, FlowSummary>,
+}
+
+/// Bounded in-memory hot tier holding the latest `capacity` [`FlowSummary`] records.
+///
+/// Filtering, Focus Host grouping, Structure tree aggregation, and sorting all execute here
+/// in Rust so the UI only receives compact viewport slices.
+pub struct HotRingBuffer {
+    capacity: usize,
+    state: RwLock<RingState>,
+    revision: AtomicU64,
+    total_recorded: AtomicU64,
+}
+
+impl HotRingBuffer {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            state: RwLock::new(RingState {
+                order: VecDeque::with_capacity(cap.min(4096)),
+                entries: HashMap::with_capacity(cap.min(4096)),
+            }),
+            revision: AtomicU64::new(0),
+            total_recorded: AtomicU64::new(0),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn len(&self) -> usize {
+        self.state.read().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn total_recorded(&self) -> u64 {
+        self.total_recorded.load(Ordering::Acquire)
+    }
+
+    pub fn get(&self, id: FlowId) -> Option<FlowSummary> {
+        self.state.read().entries.get(&id).cloned()
+    }
+
+    pub fn snapshot_all(&self) -> Vec<FlowSummary> {
+        let guard = self.state.read();
+        guard
+            .order
+            .iter()
+            .filter_map(|id| guard.entries.get(id).cloned())
+            .collect()
+    }
+
+    /// Applies a [`FlowLifecycleEvent`] in-place (or inserts and evicts oldest when full).
+    pub fn apply_event(&self, event: &FlowLifecycleEvent) {
+        let mut guard = self.state.write();
+        match event {
+            FlowLifecycleEvent::Started {
+                meta, is_tunnel, ..
+            } => {
+                let state = if *is_tunnel {
+                    FlowState::Tunneled
+                } else {
+                    FlowState::Pending
+                };
+                let summary = FlowSummary::from_meta(meta, state);
+                if !guard.entries.contains_key(&meta.id) {
+                    while guard.order.len() >= self.capacity {
+                        if let Some(evicted) = guard.order.pop_front() {
+                            guard.entries.remove(&evicted);
+                        }
+                    }
+                    guard.order.push_back(meta.id);
+                    self.total_recorded.fetch_add(1, Ordering::Relaxed);
+                }
+                guard.entries.insert(meta.id, summary);
+            }
+            FlowLifecycleEvent::RequestBodyRecorded { id, body, .. } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.req_bytes = body.raw_size;
+                }
+            }
+            FlowLifecycleEvent::ResponseHead {
+                id,
+                status,
+                content_type,
+                ..
+            } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.status = Some(*status);
+                    entry.content_type = content_type.clone();
+                    entry.state = FlowState::Streaming;
+                }
+            }
+            FlowLifecycleEvent::Completed {
+                id,
+                status,
+                req_bytes,
+                res_bytes,
+                timing,
+                ..
+            } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    if let Some(st) = status {
+                        entry.status = Some(*st);
+                    }
+                    entry.req_bytes = *req_bytes;
+                    entry.res_bytes = *res_bytes;
+                    entry.duration_ms = timing.total_ms;
+                    entry.state = FlowState::Completed;
+                }
+            }
+            FlowLifecycleEvent::TunnelClosed {
+                id,
+                tx_bytes,
+                rx_bytes,
+                duration_ms,
+            } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.req_bytes = *tx_bytes;
+                    entry.res_bytes = *rx_bytes;
+                    entry.duration_ms = *duration_ms;
+                    entry.state = FlowState::Tunneled;
+                }
+            }
+            FlowLifecycleEvent::Failed {
+                id,
+                error,
+                duration_ms,
+            } => {
+                if let Some(entry) = guard.entries.get_mut(id) {
+                    entry.state = FlowState::Failed;
+                    entry.error = Some(error.clone());
+                    entry.duration_ms = *duration_ms;
+                }
+            }
+        }
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// Executes filtering, Focus Host accounting, Structure tree aggregation, sorting, and slicing.
+    pub fn query_viewport(&self, query: &ViewportQuery) -> ViewportSnapshot {
+        let filter_lower = query
+            .filter_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let method_upper = query
+            .method
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_uppercase);
+        let focus_set: HashSet<String> = query
+            .focus_hosts
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+
+        let guard = self.state.read();
+        let total_flows = guard.entries.len() as u64;
+
+        let mut tree_map: BTreeMap<(String, String, u16), HostTreeNode> = BTreeMap::new();
+        let mut matched: Vec<FlowSummary> = Vec::new();
+        let mut other_hosts_count = 0u64;
+
+        for id in &guard.order {
+            let Some(summary) = guard.entries.get(id) else {
+                continue;
+            };
+            let host_lower = summary.host.to_ascii_lowercase();
+            let is_focused = !focus_set.is_empty() && focus_set.contains(&host_lower);
+            let is_error = matches!(summary.state, FlowState::Failed)
+                || summary.status.is_some_and(|s| s >= 400);
+
+            let key = (host_lower.clone(), summary.scheme.clone(), summary.port);
+            let node = tree_map.entry(key).or_insert_with(|| HostTreeNode {
+                host: summary.host.clone(),
+                scheme: summary.scheme.clone(),
+                port: summary.port,
+                flow_count: 0,
+                total_bytes: 0,
+                error_count: 0,
+                focused: is_focused,
+            });
+            node.flow_count += 1;
+            node.total_bytes += summary.req_bytes.saturating_add(summary.res_bytes);
+            if is_error {
+                node.error_count += 1;
+            }
+
+            if !focus_set.is_empty() && !is_focused {
+                other_hosts_count += 1;
+                continue;
+            }
+
+            if let Some(ref method) = method_upper
+                && !summary.method.eq_ignore_ascii_case(method)
+            {
+                continue;
+            }
+            if let Some(expected_state) = query.state
+                && summary.state != expected_state
+            {
+                continue;
+            }
+            if let Some(min_s) = query.status_min
+                && summary.status.is_none_or(|s| s < min_s)
+            {
+                continue;
+            }
+            if let Some(max_s) = query.status_max
+                && summary.status.is_none_or(|s| s > max_s)
+            {
+                continue;
+            }
+            if let Some(ref needle) = filter_lower {
+                let in_host = host_lower.contains(needle.as_str());
+                let in_path = summary.path.to_ascii_lowercase().contains(needle.as_str());
+                let in_method = summary.method.to_ascii_lowercase().contains(needle.as_str());
+                let in_ct = summary
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains(needle.as_str()));
+                if !(in_host || in_path || in_method || in_ct) {
+                    continue;
+                }
+            }
+
+            matched.push(summary.clone());
+        }
+        drop(guard);
+
+        let mut host_tree: Vec<HostTreeNode> = tree_map.into_values().collect();
+        host_tree.sort_by(|a, b| {
+            b.focused
+                .cmp(&a.focused)
+                .then_with(|| b.flow_count.cmp(&a.flow_count))
+                .then_with(|| a.host.cmp(&b.host))
+        });
+
+        sort_flows(&mut matched, query.sort_by, query.sort_order);
+
+        let matched_flows = matched.len() as u64;
+        let offset = query.offset as usize;
+        let limit = query.limit as usize;
+        let rows = if offset >= matched.len() || limit == 0 {
+            Vec::new()
+        } else {
+            let end = offset.saturating_add(limit).min(matched.len());
+            matched[offset..end].to_vec()
+        };
+
+        ViewportSnapshot {
+            revision: self.revision(),
+            total_flows,
+            matched_flows,
+            other_hosts_count,
+            offset: query.offset,
+            host_tree,
+            rows,
+        }
+    }
+}
+
+fn sort_flows(rows: &mut [FlowSummary], field: SortField, order: SortOrder) {
+    rows.sort_by(|a, b| {
+        let ord = match field {
+            SortField::Id => a.id.cmp(&b.id),
+            SortField::Host => a
+                .host
+                .cmp(&b.host)
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.id.cmp(&b.id)),
+            SortField::Status => a
+                .status
+                .unwrap_or(0)
+                .cmp(&b.status.unwrap_or(0))
+                .then_with(|| a.id.cmp(&b.id)),
+            SortField::Duration => a
+                .duration_ms
+                .total_cmp(&b.duration_ms)
+                .then_with(|| a.id.cmp(&b.id)),
+            SortField::Size => a
+                .req_bytes
+                .saturating_add(a.res_bytes)
+                .cmp(&b.req_bytes.saturating_add(b.res_bytes))
+                .then_with(|| a.id.cmp(&b.id)),
+        };
+        match order {
+            SortOrder::Asc => ord,
+            SortOrder::Desc => ord.reverse(),
+        }
+    });
+}

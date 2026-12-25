@@ -1,0 +1,30 @@
+[package]
+name = "och-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "och"
+path = "src/main.rs"
+
+[dependencies]
+och-core.workspace = true
+och-cert.workspace = true
+och-host.workspace = true
+clap.workspace = true
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+tracing-subscriber.workspace = true
+tempfile.workspace = true
