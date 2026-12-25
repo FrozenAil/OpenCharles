@@ -3,8 +3,21 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
-const iconsDir = path.resolve(process.cwd(), "src-tauri", "icons");
-fs.mkdirSync(iconsDir, { recursive: true });
+export interface GenIconsOptions {
+  outDir?: string;
+  grayscale?: boolean;
+}
+
+export interface GenIconsResult {
+  outDir: string;
+  grayscale: boolean;
+  files: string[];
+}
+
+export interface RenderIconOptions {
+  monochromeTray?: boolean;
+  grayscale?: boolean;
+}
 
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
@@ -27,7 +40,9 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function renderOpenCharlesRgba(size: number, monochromeTray = false): Buffer {
+export function renderOpenCharlesRgba(size: number, options: RenderIconOptions = {}): Buffer {
+  const monochromeTray = options.monochromeTray ?? false;
+  const grayscale = options.grayscale ?? false;
   const rgba = Buffer.alloc(size * size * 4);
   const center = (size - 1) / 2;
   const maxR = size * 0.44;
@@ -63,11 +78,21 @@ function renderOpenCharlesRgba(size: number, monochromeTray = false): Buffer {
       }
       const alpha = sdf < -0.5 ? 1 : Math.max(0, Math.min(1, 0.75 - sdf));
 
-      // Quiet Islands indigo/blue gradient backdrop
       const t = (nx + ny) * 0.5;
-      let r = Math.round(28 + t * 24);
-      let g = Math.round(52 + t * 52);
-      let b = Math.round(118 + t * 92);
+      let r: number;
+      let g: number;
+      let b: number;
+      if (grayscale) {
+        // Graphite neutral grayscale gradient (#2a2e36 -> #4b5260) for dogfood builds
+        r = Math.round(42 + t * (75 - 42));
+        g = Math.round(46 + t * (82 - 46));
+        b = Math.round(54 + t * (96 - 54));
+      } else {
+        // Quiet Islands indigo/blue gradient backdrop
+        r = Math.round(28 + t * 24);
+        g = Math.round(52 + t * 52);
+        b = Math.round(118 + t * 92);
+      }
 
       // Subtle inner pulse/ring glyph representing intercepted stream packets
       const dist = Math.hypot(x - center, y - center);
@@ -75,16 +100,31 @@ function renderOpenCharlesRgba(size: number, monochromeTray = false): Buffer {
       const onCenterDot = dist < maxR * 0.24;
       const onArcGap = Math.abs(nx - 0.5) < 0.08 && ny < 0.32;
       if ((onOuterRing && !onArcGap) || onCenterDot) {
-        r = 245;
-        g = 248;
-        b = 255;
+        if (grayscale) {
+          // Mist white (#f0f2f5)
+          r = 240;
+          g = 242;
+          b = 245;
+        } else {
+          r = 245;
+          g = 248;
+          b = 255;
+        }
       }
-      // Violet AI accent spark dot (top right inside ring)
+
+      // AI accent spark dot (top right inside ring)
       const sparkDist = Math.hypot(nx - 0.69, ny - 0.31);
       if (sparkDist < 0.085) {
-        r = 167;
-        g = 139;
-        b = 250;
+        if (grayscale) {
+          // Cool silver gray (#a0a8b4)
+          r = 160;
+          g = 168;
+          b = 180;
+        } else {
+          r = 167;
+          g = 139;
+          b = 250;
+        }
       }
 
       rgba[idx] = r;
@@ -122,45 +162,89 @@ function encodePngRgba(width: number, height: number, rgba: Buffer): Buffer {
   ]);
 }
 
-function writeIcon(filename: string, size: number, tray = false): void {
-  const png = encodePngRgba(size, size, renderOpenCharlesRgba(size, tray));
-  fs.writeFileSync(path.join(iconsDir, filename), png);
-}
+export function generateIcons(options: GenIconsOptions = {}): GenIconsResult {
+  const outDir = path.resolve(options.outDir ?? path.resolve(process.cwd(), "src-tauri", "icons"));
+  const grayscale = options.grayscale ?? false;
+  fs.mkdirSync(outDir, { recursive: true });
 
-writeIcon("32x32.png", 32);
-writeIcon("128x128.png", 128);
-writeIcon("128x128@2x.png", 256);
-writeIcon("icon.png", 512);
-writeIcon("tray-icon.png", 32, true);
+  const files: string[] = [];
+  const writeIcon = (filename: string, size: number, monochromeTray = false): void => {
+    const png = encodePngRgba(
+      size,
+      size,
+      renderOpenCharlesRgba(size, { monochromeTray, grayscale }),
+    );
+    fs.writeFileSync(path.join(outDir, filename), png);
+    files.push(filename);
+  };
 
-if (process.platform === "darwin") {
-  const iconsetDir = path.join(iconsDir, "OpenCharles.iconset");
-  fs.rmSync(iconsetDir, { recursive: true, force: true });
-  fs.mkdirSync(iconsetDir, { recursive: true });
-  const sizes: ReadonlyArray<readonly [string, number]> = [
-    ["icon_16x16.png", 16],
-    ["icon_16x16@2x.png", 32],
-    ["icon_32x32.png", 32],
-    ["icon_32x32@2x.png", 64],
-    ["icon_128x128.png", 128],
-    ["icon_128x128@2x.png", 256],
-    ["icon_256x256.png", 256],
-    ["icon_256x256@2x.png", 512],
-    ["icon_512x512.png", 512],
-    ["icon_512x512@2x.png", 1024],
-  ];
-  for (const [name, size] of sizes) {
-    const png = encodePngRgba(size, size, renderOpenCharlesRgba(size, false));
-    fs.writeFileSync(path.join(iconsetDir, name), png);
+  writeIcon("32x32.png", 32);
+  writeIcon("128x128.png", 128);
+  writeIcon("128x128@2x.png", 256);
+  writeIcon("icon.png", 512);
+  writeIcon("tray-icon.png", 32, true);
+
+  if (process.platform === "darwin") {
+    const iconsetDir = path.join(outDir, "OpenCharles.iconset");
+    fs.rmSync(iconsetDir, { recursive: true, force: true });
+    fs.mkdirSync(iconsetDir, { recursive: true });
+    const sizes: ReadonlyArray<readonly [string, number]> = [
+      ["icon_16x16.png", 16],
+      ["icon_16x16@2x.png", 32],
+      ["icon_32x32.png", 32],
+      ["icon_32x32@2x.png", 64],
+      ["icon_128x128.png", 128],
+      ["icon_128x128@2x.png", 256],
+      ["icon_256x256.png", 256],
+      ["icon_256x256@2x.png", 512],
+      ["icon_512x512.png", 512],
+      ["icon_512x512@2x.png", 1024],
+    ];
+    for (const [name, size] of sizes) {
+      const png = encodePngRgba(size, size, renderOpenCharlesRgba(size, { grayscale }));
+      fs.writeFileSync(path.join(iconsetDir, name), png);
+    }
+    execFileSync("/usr/bin/iconutil", [
+      "-c",
+      "icns",
+      iconsetDir,
+      "-o",
+      path.join(outDir, "icon.icns"),
+    ]);
+    fs.rmSync(iconsetDir, { recursive: true, force: true });
+    files.push("icon.icns");
   }
-  execFileSync("/usr/bin/iconutil", [
-    "-c",
-    "icns",
-    iconsetDir,
-    "-o",
-    path.join(iconsDir, "icon.icns"),
-  ]);
-  fs.rmSync(iconsetDir, { recursive: true, force: true });
+
+  return { outDir, grayscale, files };
 }
 
-process.stdout.write(`Generated OpenCharles RGBA icons in ${iconsDir}\n`);
+function parseCliArgs(argv: string[]): GenIconsOptions {
+  const options: GenIconsOptions = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--grayscale") {
+      options.grayscale = true;
+    } else if (arg === "--out-dir") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("--out-dir requires a directory path");
+      }
+      options.outDir = next;
+      i += 1;
+    } else if (arg?.startsWith("--out-dir=")) {
+      options.outDir = arg.slice("--out-dir=".length);
+    }
+  }
+  return options;
+}
+
+const isMain =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]).endsWith(path.join("scripts", "gen-icons.ts"));
+
+if (isMain) {
+  const opts = parseCliArgs(process.argv.slice(2));
+  const result = generateIcons(opts);
+  const label = result.grayscale ? "grayscale" : "color";
+  process.stdout.write(`Generated OpenCharles ${label} icons in ${result.outDir}\n`);
+}

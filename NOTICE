@@ -1,0 +1,41 @@
+OpenCharles
+Copyright 2026 OpenCharles Contributors
+
+This product includes software developed by the OpenCharles Contributors.
+Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+
+This product incorporates or links against third-party open-source components,
+including the following key attributions (see THIRD_PARTY_LICENSES.md for the
+complete inventory of locked Cargo and npm dependencies):
+
+1. AWS-LC (aws-lc-rs / aws-lc-sys)
+   Copyright Amazon.com, Inc. or its affiliates, and BoringSSL / OpenSSL authors.
+   Licensed under Apache-2.0, ISC, BSD-3-Clause, and MIT terms.
+
+2. SQLite (bundled via rusqlite / libsqlite3-sys)
+   SQLite C engine: Public Domain (D. Richard Hipp / Hwaci).
+   rusqlite Rust bindings: Licensed under the MIT License.
+
+3. QuickJS (via rquickjs / rquickjs-sys)
+   Copyright (c) 2017-2024 Fabrice Bellard and Charlie Gordon.
+   Licensed under the MIT License.
+
+4. Zstandard (via zstd / zstd-sys)
+   Copyright (c) Meta Platforms, Inc. and affiliates.
+   Licensed under the BSD-3-Clause License.
+
+5. Mozilla NSS Root Certificates (via webpki-roots)
+   Root certificate bundle derived from Mozilla NSS.
+   Licensed under CDLA-Permissive-2.0.
+
+6. Wasmtime & Cranelift (optional `plugins` feature: wasmtime / wasmtime-wasi)
+   Copyright Bytecode Alliance Contributors.
+   Licensed under Apache-2.0 WITH LLVM-exception.
+
+7. Inter Variable Font (@fontsource-variable/inter)
+   Copyright The Inter Project Authors.
+   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+8. JetBrains Mono Variable Font (@fontsource-variable/jetbrains-mono)
+   Copyright JetBrains s.r.o.
+   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).

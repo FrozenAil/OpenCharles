@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  OPENCHARLES_LIVE_SYSTEM_PROXY: "0"
+
+jobs:
+  frontend:
+    name: Frontend Checks & Safari 15.4 Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Format check
+        run: corepack pnpm format:check
+
+      - name: Typecheck
+        run: corepack pnpm typecheck
+
+      - name: Lint
+        run: corepack pnpm lint
+
+      - name: Unit tests
+        run: corepack pnpm test
+
+      - name: Build & Safari 15.4 AST gate
+        run: corepack pnpm build
+
+      - name: Verify startup JS chunk budget (< 500 kB)
+        run: |
+          ENTRY=$(ls dist/assets/index-*.js | head -n 1)
+          SIZE=$(wc -c < "$ENTRY")
+          echo "Startup entry $ENTRY: ${SIZE} bytes"
+          test "$SIZE" -lt 500000
+
+  rust:
+    name: Rust Workspace (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack pnpm and build frontend assets
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm build
+
+      - name: Verify generated TypeScript bindings
+        run: |
+          corepack pnpm gen:bindings
+          git diff --exit-code src/bindings.ts
+
+      - name: Verify third-party licenses & copyleft gate
+        run: corepack pnpm gen:licenses --check
+
+      - name: Run workspace tests (default features)
+        run: cargo test --workspace
+
+      - name: Run WASI-P2 plugin sandbox tests (--features plugins)
+        run: |
+          cargo test -p och-plugin --features plugins
+          cargo test -p och-cli --features plugins
+
+      - name: Run clippy (default & all features)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  webkit-e2e-and-bundle:
+    name: WebKit E2E & macOS Unsigned .app Smoke
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack pnpm and install dependencies
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+
+      - name: Install Playwright WebKit
+        run: corepack pnpm exec playwright install webkit
+
+      - name: Build frontend
+        run: corepack pnpm build
+
+      - name: Run Playwright WebKit E2E
+        run: corepack pnpm e2e
+
+      - name: Validate dogfood:local isolation (dry-run)
+        run: corepack pnpm dogfood:local --dry-run
+
+      - name: Build unsigned OpenCharles.app bundle
+        run: corepack pnpm tauri build --bundles app --no-sign
+
+      - name: Verify .app size (< 36 MiB) and bundled sidecar trampoline
+        run: |
+          APP="target/release/bundle/macos/OpenCharles.app"
+          test -d "$APP"
+          BYTES=$(find "$APP" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s}')
+          LIMIT=$((36 * 1024 * 1024))
+          echo "OpenCharles.app total file bytes: ${BYTES} (limit: ${LIMIT})"
+          test "$BYTES" -lt "$LIMIT"
+          test -x "$APP/Contents/MacOS/opencharles-desktop"
+          test -x "$APP/Contents/MacOS/och"
+          test -x "$APP/Contents/MacOS/och-watchdog"
+          "$APP/Contents/MacOS/och" --version

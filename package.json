@@ -14,6 +14,9 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "perf:compare": "node --experimental-strip-types perf/compare/run-compare.ts",
+    "dogfood:local": "node --experimental-strip-types scripts/dogfood.ts",
+    "docs:media": "node --experimental-strip-types scripts/capture-docs-media.ts",
+    "gen:licenses": "node --experimental-strip-types scripts/gen-licenses.ts",
     "gen:bindings": "node --experimental-strip-types scripts/tauri.ts gen-bindings",
     "prepare-sidecars": "node --experimental-strip-types scripts/prepare-sidecars.ts",
     "tauri": "node --experimental-strip-types scripts/tauri.ts"
