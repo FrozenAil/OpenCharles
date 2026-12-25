@@ -250,6 +250,50 @@ impl CasBlobStore {
         }
     }
 
+    /// Reads a slice `[offset, offset + limit)` directly by `blake3` content-addressed hash,
+    /// returning `(slice_bytes, total_decompressed_size)`.
+    pub fn read_cas_slice(
+        &self,
+        hash_hex: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Bytes, u64), OchError> {
+        if hash_hex.len() < 2
+            || !hash_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(OchError::invalid_input(format!(
+                "invalid CAS hash '{hash_hex}'"
+            )));
+        }
+        let path = blob_path(&self.root_dir, hash_hex);
+        let file = File::open(&path)
+            .map_err(|e| OchError::storage(format!("failed to open blob {hash_hex}: {e}")))?;
+        let mut decoder = zstd::stream::read::Decoder::new(file)
+            .map_err(|e| OchError::storage(format!("failed to initialize zstd decoder: {e}")))?;
+
+        let mut total: u64 = 0;
+        let end = offset.saturating_add(limit as u64);
+        let mut out = Vec::with_capacity(limit.min(64 * 1024));
+        let mut scratch = [0u8; 8192];
+        while total < self.max_body_bytes {
+            let n = decoder.read(&mut scratch)?;
+            if n == 0 {
+                break;
+            }
+            let chunk_start = total;
+            let chunk_end = total.saturating_add(n as u64).min(self.max_body_bytes);
+            if chunk_end > offset && chunk_start < end && limit > 0 {
+                let s = offset.saturating_sub(chunk_start) as usize;
+                let e = (end.min(chunk_end)).saturating_sub(chunk_start) as usize;
+                if e > s {
+                    out.extend_from_slice(&scratch[s..e]);
+                }
+            }
+            total = chunk_end;
+        }
+        Ok((Bytes::from(out), total))
+    }
+
     /// Counts distinct CAS blob files currently stored on disk (excluding `.tmp`).
     pub fn count_unique_blobs(&self) -> Result<usize, OchError> {
         let mut count = 0usize;

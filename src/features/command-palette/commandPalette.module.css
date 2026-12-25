@@ -1,0 +1,67 @@
+.searchRow {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+}
+
+.searchInput {
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--och-text-primary);
+  font-size: var(--och-fs-lg);
+}
+
+.list {
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
+}
+
+.groupLabel {
+  padding: 4px 8px;
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+  color: var(--och-text-faint);
+  text-transform: uppercase;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--och-text-primary);
+  font-size: var(--och-fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.itemActive {
+  background: var(--och-bg-selected);
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toggleState {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--och-fs-xs);
+  background: var(--och-bg-elevated);
+  color: var(--och-text-secondary);
+}
+
+.toggleOn {
+  background: var(--och-status-2xx-bg);
+  color: var(--och-status-2xx);
+}

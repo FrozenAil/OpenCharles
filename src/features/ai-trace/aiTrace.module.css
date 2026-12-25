@@ -1,0 +1,188 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  flex-shrink: 0;
+}
+
+.metricPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+  font-size: var(--och-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.metricWarn {
+  border-color: var(--och-status-4xx);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+}
+
+.metricCache {
+  border-color: var(--och-status-2xx);
+  background: var(--och-status-2xx-bg);
+  color: var(--och-status-2xx);
+}
+
+.streamScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card {
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 8px;
+  background: var(--och-bg-island);
+  overflow: hidden;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+  color: var(--och-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.cardBody {
+  padding: 10px;
+  font-size: var(--och-fs-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.thinkingCard {
+  border-color: var(--och-badge-ai);
+  border-left-width: 3px;
+  background: var(--och-badge-ai-bg);
+}
+
+.thinkingBody {
+  padding: 10px;
+  font-size: var(--och-fs-xs);
+  font-family: var(--och-font-mono);
+  white-space: pre-wrap;
+  color: var(--och-text-primary);
+  user-select: text;
+}
+
+.msgItem {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--och-border-hairline);
+  user-select: text;
+}
+
+.msgItem:last-child {
+  border-bottom: 0;
+}
+
+.msgRole {
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--och-text-secondary);
+  margin-bottom: 3px;
+}
+
+.toolCallCard {
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--och-bg-elevated);
+  margin-top: 6px;
+}
+
+.toolCallHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: var(--och-fs-xs);
+  font-family: var(--och-font-mono);
+}
+
+.validBadge {
+  color: var(--och-status-2xx);
+  background: var(--och-status-2xx-bg);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.invalidBadge {
+  color: var(--och-status-5xx);
+  background: var(--och-status-5xx-bg);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.diffBanner {
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  font-size: var(--och-fs-xs);
+  font-weight: 500;
+}
+
+.diffBannerBroken {
+  background: var(--och-diff-removed-bg);
+  color: var(--och-status-5xx);
+  border: 1px solid var(--och-status-5xx);
+}
+
+.diffBannerOk {
+  background: var(--och-diff-added-bg);
+  color: var(--och-status-2xx);
+  border: 1px solid var(--och-status-2xx);
+}
+
+.diffControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: var(--och-fs-xs);
+}
+
+.emptyPane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--och-text-secondary);
+  gap: 6px;
+}

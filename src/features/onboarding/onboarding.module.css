@@ -1,0 +1,37 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.snippetBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+  user-select: text;
+  word-break: break-all;
+}
+
+.mobileGrid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.stepList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-primary);
+}

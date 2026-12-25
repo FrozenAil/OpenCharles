@@ -13,6 +13,7 @@ members = [
     "crates/och-proxy",
     "crates/och-host",
     "crates/och-cli",
+    "src-tauri",
 ]
 
 [workspace.package]

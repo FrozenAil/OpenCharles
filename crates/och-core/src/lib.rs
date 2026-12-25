@@ -8,7 +8,9 @@ pub use flow::{
     FlowMeta, FlowState, FlowSummary, HeaderPair, InterceptDecision, ProcessInfo, TimingMetrics,
     TlsMetadata, now_epoch_ms,
 };
-pub use viewport::{HostTreeNode, SortField, SortOrder, ViewportQuery, ViewportSnapshot};
+pub use viewport::{
+    HostTreeNode, SortField, SortOrder, ViewportQuery, ViewportSnapshot, is_ai_endpoint_hint,
+};
 
 #[cfg(test)]
 mod tests {

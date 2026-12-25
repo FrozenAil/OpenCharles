@@ -148,17 +148,46 @@ pub struct RewriteRule {
     pub actions: Vec<RewriteAction>,
 }
 
+/// Identifies one of the three declarative traffic transformation rule tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleToolKind {
+    MapLocal,
+    MapRemote,
+    Rewrite,
+}
+
 /// Complete persisted declarative ruleset.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSetConfig {
     #[serde(default)]
     pub ssl_proxying: SslProxyingConfig,
+    #[serde(default = "default_true")]
+    pub map_local_enabled: bool,
+    #[serde(default = "default_true")]
+    pub map_remote_enabled: bool,
+    #[serde(default = "default_true")]
+    pub rewrite_enabled: bool,
     #[serde(default)]
     pub map_local: Vec<MapLocalRule>,
     #[serde(default)]
     pub map_remote: Vec<MapRemoteRule>,
     #[serde(default)]
     pub rewrite: Vec<RewriteRule>,
+}
+
+impl Default for RuleSetConfig {
+    fn default() -> Self {
+        Self {
+            ssl_proxying: SslProxyingConfig::default(),
+            map_local_enabled: true,
+            map_remote_enabled: true,
+            rewrite_enabled: true,
+            map_local: Vec::new(),
+            map_remote: Vec::new(),
+            rewrite: Vec::new(),
+        }
+    }
 }
 
 /// Discriminated rule entry used by `upsert_rule` APIs and MCP tools.

@@ -1,0 +1,317 @@
+import { registerAction } from "../platform/actions";
+import { copyText, ipc } from "../platform/ipc";
+import { useSessionStore } from "../platform/sessionStore";
+
+let registered = false;
+
+export function registerAllActions(): void {
+  if (registered) {
+    return;
+  }
+  registered = true;
+
+  registerAction({
+    id: "workbench.commandPalette",
+    title: "Search Actions & Hosts",
+    category: "Workbench",
+    run: () => useSessionStore.getState().openModal("command-palette"),
+  });
+
+  registerAction({
+    id: "session.toggleRecording",
+    title: "Start / Pause Recording",
+    category: "Session",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().hostStatus?.recording ?? true,
+    run: () => useSessionStore.getState().toggleRecording(),
+  });
+
+  registerAction({
+    id: "session.clear",
+    title: "Clear Session",
+    category: "Session",
+    run: () => useSessionStore.getState().clearSession(),
+  });
+
+  registerAction({
+    id: "flow.repeat",
+    title: "Repeat Request",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: async () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      if (id === null) {
+        return;
+      }
+      const nextId = await ipc.flowRepeat(id);
+      useSessionStore.getState().showToast(`Replayed Flow #${id} -> #${nextId}`);
+    },
+  });
+
+  registerAction({
+    id: "flow.repeatAdvanced",
+    title: "Repeat Advanced…",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: () => useSessionStore.getState().openModal("repeat-advanced"),
+  });
+
+  registerAction({
+    id: "flow.compose",
+    title: "Compose (Edit & Resend)",
+    category: "Flow",
+    run: () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      useSessionStore.getState().openComposeDrawer(id, null);
+    },
+  });
+
+  registerAction({
+    id: "compose.send",
+    title: "Send Composed Request",
+    category: "Compose",
+    when: "composeOpen",
+    run: () => {
+      window.dispatchEvent(new CustomEvent("och:compose-send"));
+    },
+  });
+
+  registerAction({
+    id: "flow.copyUrl",
+    title: "Copy URL",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: async () => {
+      const row = useSessionStore.getState().selectedFlowRow;
+      if (!row) {
+        return;
+      }
+      const url = `${row.scheme}://${row.host}${row.port === 443 || row.port === 80 ? "" : `:${row.port}`}${row.path}`;
+      await copyText(url);
+      useSessionStore.getState().showToast("Copied URL");
+    },
+  });
+
+  registerAction({
+    id: "flow.copyCurl",
+    title: "Copy as cURL",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: async () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      if (id === null) {
+        return;
+      }
+      const cmd = await ipc.flowExportCurl(id, false);
+      await copyText(cmd);
+      useSessionStore.getState().showToast("Copied cURL command");
+    },
+  });
+
+  registerAction({
+    id: "flow.copyRedactedCurl",
+    title: "Copy Redacted cURL (Safe for AI)",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: async () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      if (id === null) {
+        return;
+      }
+      const cmd = await ipc.flowExportCurl(id, true);
+      await copyText(cmd);
+      useSessionStore.getState().showToast("Copied redacted cURL command");
+    },
+  });
+
+  registerAction({
+    id: "host.toggleFocus",
+    title: "Toggle Focus Host",
+    category: "View",
+    when: "hasSelectedFlow",
+    run: () => {
+      const row = useSessionStore.getState().selectedFlowRow;
+      if (row) {
+        void useSessionStore.getState().toggleFocusHost(row.host);
+      }
+    },
+  });
+
+  registerAction({
+    id: "navigator.focusFilter",
+    title: "Filter Flows",
+    category: "Navigator",
+    run: () => {
+      window.dispatchEvent(new CustomEvent("och:focus-filter"));
+    },
+  });
+
+  registerAction({
+    id: "navigator.deepSearchFts",
+    title: "Deep Search Bodies & Headers (FTS5)",
+    category: "Navigator",
+    run: () => {
+      window.dispatchEvent(new CustomEvent("och:focus-fts"));
+    },
+  });
+
+  registerAction({
+    id: "view.structure",
+    title: "Switch to Structure View",
+    category: "View",
+    run: () => useSessionStore.getState().setViewMode("structure"),
+  });
+
+  registerAction({
+    id: "view.sequence",
+    title: "Switch to Sequence View",
+    category: "View",
+    run: () => useSessionStore.getState().setViewMode("sequence"),
+  });
+
+  registerAction({
+    id: "view.toggleSplitOrientation",
+    title: "Cycle Split Layout (Horizontal / Vertical / 3-Pane)",
+    category: "View",
+    run: () => useSessionStore.getState().toggleSplitOrientation(),
+  });
+
+  registerAction({
+    id: "inspector.tab.1",
+    title: "Inspector: Overview",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("overview"),
+  });
+  registerAction({
+    id: "inspector.tab.2",
+    title: "Inspector: Request",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("request"),
+  });
+  registerAction({
+    id: "inspector.tab.3",
+    title: "Inspector: Response",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("response"),
+  });
+  registerAction({
+    id: "inspector.tab.4",
+    title: "Inspector: Timing",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("timing"),
+  });
+  registerAction({
+    id: "inspector.tab.5",
+    title: "Inspector: TLS (JA3)",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("tls"),
+  });
+  registerAction({
+    id: "inspector.tab.6",
+    title: "Inspector: AI Trace",
+    category: "Inspector",
+    run: () => useSessionStore.getState().setActiveInspectorTab("ai-trace"),
+  });
+
+  registerAction({
+    id: "inspector.aiPromptDiff",
+    title: "Diff AI Prompt with Previous",
+    category: "AI",
+    when: "selectedFlowIsAi",
+    run: () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      if (id !== null) {
+        useSessionStore.getState().openPromptDiff(id);
+      }
+    },
+  });
+
+  registerAction({
+    id: "capture.toggleSystemProxy",
+    title: "Toggle System Proxy",
+    category: "Capture",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().hostStatus?.systemProxyEnabled ?? false,
+    run: () => useSessionStore.getState().toggleSystemProxy(),
+  });
+
+  registerAction({
+    id: "tools.sslProxying",
+    title: "SSL Proxying Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openModal("ssl-proxying"),
+  });
+  registerAction({
+    id: "tools.mapLocal",
+    title: "Map Local Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("mapLocal"),
+  });
+  registerAction({
+    id: "tools.mapRemote",
+    title: "Map Remote Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("mapRemote"),
+  });
+  registerAction({
+    id: "tools.rewrite",
+    title: "Rewrite Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("rewrite"),
+  });
+  registerAction({
+    id: "tools.certGuide",
+    title: "Root CA & Mobile Pairing…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openModal("cert-guide"),
+  });
+
+  registerAction({
+    id: "io.importSession",
+    title: "Import Session / Charles XML…",
+    category: "File",
+    run: () => useSessionStore.getState().openRulesDrawer("mapLocal"),
+  });
+  registerAction({
+    id: "io.exportSession",
+    title: "Export Session…",
+    category: "File",
+    run: () =>
+      useSessionStore
+        .getState()
+        .showToast("Session export available via opencharles desktop file dialog"),
+  });
+
+  registerAction({
+    id: "appearance.toggleTheme",
+    title: "Toggle Dark Theme",
+    category: "Appearance",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().theme === "dark",
+    run: () => useSessionStore.getState().toggleTheme(),
+  });
+  registerAction({
+    id: "appearance.toggleCompact",
+    title: "Toggle Compact Density",
+    category: "Appearance",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().compact,
+    run: () => useSessionStore.getState().toggleCompact(),
+  });
+  registerAction({
+    id: "keymap.switchCharles",
+    title: "Switch Keymap: Charles (⌘R Record)",
+    category: "Keymap",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().keymapPreset === "charles",
+    run: () => useSessionStore.getState().switchKeymap("charles"),
+  });
+  registerAction({
+    id: "keymap.switchProxyman",
+    title: "Switch Keymap: Proxyman (⌘R Repeat)",
+    category: "Keymap",
+    isToggle: true,
+    getChecked: () => useSessionStore.getState().keymapPreset === "proxyman",
+    run: () => useSessionStore.getState().switchKeymap("proxyman"),
+  });
+}

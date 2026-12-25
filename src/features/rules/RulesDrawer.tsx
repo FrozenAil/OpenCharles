@@ -1,0 +1,544 @@
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import clsx from "clsx";
+import React, { useState } from "react";
+import type {
+  MapLocalRuleDto,
+  MapRemoteRuleDto,
+  RewriteRuleDto,
+  RuleImportReportDto,
+  RuleTestResultDto,
+  RuleToolKindDto,
+} from "../../bindings";
+import { isTauriRuntime } from "../../platform/blobUrl";
+import { ipc } from "../../platform/ipc";
+import { useSessionStore } from "../../platform/sessionStore";
+import { Button } from "../../ui/Button";
+import { Drawer } from "../../ui/Drawer";
+import { Input } from "../../ui/Input";
+import styles from "./rules.module.css";
+
+function emptyMatcher() {
+  return {
+    scheme: null,
+    host: "",
+    port: null,
+    method: null,
+    path: "*",
+    pathIsRegex: false,
+    query: null,
+    header: null,
+    bodyContains: null,
+    bodyRegex: null,
+  };
+}
+
+export const RulesDrawer: React.FC = () => {
+  const activeModal = useSessionStore((s) => s.activeModal);
+  const rulesInitialTab = useSessionStore((s) => s.rulesInitialTab);
+  const ruleSet = useSessionStore((s) => s.ruleSet);
+  const closeModal = useSessionStore((s) => s.closeModal);
+  const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
+  const showToast = useSessionStore((s) => s.showToast);
+
+  const open = activeModal === "rules";
+  const [overrideTab, setOverrideTab] = useState<{
+    base: RuleToolKindDto;
+    value: RuleToolKindDto;
+  } | null>(null);
+  const tool: RuleToolKindDto =
+    overrideTab && overrideTab.base === rulesInitialTab ? overrideTab.value : rulesInitialTab;
+  const setTool = (next: RuleToolKindDto): void => {
+    setOverrideTab({ base: rulesInitialTab, value: next });
+  };
+  const [importReport, setImportReport] = useState<RuleImportReportDto | null>(null);
+
+  const [newName, setNewName] = useState("");
+  const [newHost, setNewHost] = useState("api.example.com");
+  const [newPath, setNewPath] = useState("/v1/*");
+  const [newTarget, setNewTarget] = useState("");
+  const [newStatus, setNewStatus] = useState("200");
+  const [newHeaderName, setNewHeaderName] = useState("X-OpenCharles-Rewrite");
+  const [newHeaderVal, setNewHeaderVal] = useState("1");
+
+  const [testMethod, setTestMethod] = useState("GET");
+  const [testUrl, setTestUrl] = useState("https://order-svc.local:8080/v1/orders");
+  const [testResult, setTestResult] = useState<RuleTestResultDto | null>(null);
+
+  const toggleTool = async (kind: RuleToolKindDto, enabled: boolean): Promise<void> => {
+    await ipc.rulesSetToolEnabled(kind, enabled);
+    await refreshHostMetadata();
+  };
+
+  const addRule = async (): Promise<void> => {
+    const id = `${tool}-${Date.now()}`;
+    const name = newName.trim() || `${tool} rule`;
+    if (tool === "mapLocal") {
+      const rule: MapLocalRuleDto = {
+        id,
+        name,
+        enabled: true,
+        matcher: { ...emptyMatcher(), host: newHost.trim() || null, path: newPath.trim() || null },
+        localPath: newTarget.trim() || null,
+        inlineBody: newTarget.trim() ? null : '{"mock":true}',
+        status: Number(newStatus) || 200,
+        contentType: "application/json",
+        headers: [],
+      };
+      await ipc.rulesUpsertMapLocal(rule);
+    } else if (tool === "mapRemote") {
+      const rule: MapRemoteRuleDto = {
+        id,
+        name,
+        enabled: true,
+        matcher: { ...emptyMatcher(), host: newHost.trim() || null, path: newPath.trim() || null },
+        destScheme: "http",
+        destHost: newTarget.trim() || "127.0.0.1",
+        destPort: Number(newStatus) || 8080,
+        destPath: newPath.trim() || null,
+        destQuery: null,
+        preserveHost: false,
+        preserveHeaderCase: true,
+      };
+      await ipc.rulesUpsertMapRemote(rule);
+    } else {
+      const rule: RewriteRuleDto = {
+        id,
+        name,
+        enabled: true,
+        matcher: { ...emptyMatcher(), host: newHost.trim() || null, path: newPath.trim() || null },
+        actions: [
+          {
+            phase: "request",
+            enabled: true,
+            action: {
+              kind: "addHeader",
+              name: newHeaderName.trim() || "X-OCH-Rule",
+              value: newHeaderVal,
+            },
+          },
+        ],
+      };
+      await ipc.rulesUpsertRewrite(rule);
+    }
+    setNewName("");
+    await refreshHostMetadata();
+    showToast(`Added rule "${name}"`);
+  };
+
+  const deleteRule = async (kind: RuleToolKindDto, ruleId: string): Promise<void> => {
+    await ipc.rulesDelete(kind, ruleId);
+    await refreshHostMetadata();
+  };
+
+  const moveRule = async (
+    kind: RuleToolKindDto,
+    ids: string[],
+    from: number,
+    delta: number,
+  ): Promise<void> => {
+    const to = from + delta;
+    if (to < 0 || to >= ids.length) {
+      return;
+    }
+    const copy = [...ids];
+    const [item] = copy.splice(from, 1);
+    if (!item) {
+      return;
+    }
+    copy.splice(to, 0, item);
+    await ipc.rulesReorder(kind, copy);
+    await refreshHostMetadata();
+  };
+
+  const handleImportCharles = async (): Promise<void> => {
+    if (isTauriRuntime()) {
+      const picked = await openFileDialog({
+        multiple: false,
+        filters: [{ name: "Charles XML", extensions: ["xml"] }],
+      });
+      if (typeof picked !== "string") {
+        return;
+      }
+      const report = await ipc.rulesImportCharlesXml(picked);
+      setImportReport(report);
+    } else {
+      const report = await ipc.rulesImportCharlesXml("");
+      setImportReport(report);
+    }
+    await refreshHostMetadata();
+    showToast("Charles XML import completed");
+  };
+
+  const handleExportJson = async (): Promise<void> => {
+    if (isTauriRuntime()) {
+      const dest = await saveFileDialog({
+        defaultPath: "opencharles-rules.json",
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (typeof dest !== "string") {
+        return;
+      }
+      await ipc.rulesExportJson(dest);
+      showToast("Rules exported to JSON");
+    } else {
+      showToast("Export JSON requires the desktop runtime");
+    }
+  };
+
+  const runTest = async (): Promise<void> => {
+    const result = await ipc.rulesTestMatch(testMethod, testUrl, []);
+    setTestResult(result);
+  };
+
+  const mlRules = ruleSet?.mapLocal ?? [];
+  const mrRules = ruleSet?.mapRemote ?? [];
+  const rwRules = ruleSet?.rewrite ?? [];
+  const activeToolEnabled =
+    tool === "mapLocal"
+      ? (ruleSet?.mapLocalEnabled ?? true)
+      : tool === "mapRemote"
+        ? (ruleSet?.mapRemoteEnabled ?? true)
+        : (ruleSet?.rewriteEnabled ?? true);
+
+  return (
+    <Drawer
+      open={open}
+      title="Rules Manager (Map Local / Map Remote / Rewrite)"
+      width={720}
+      onClose={closeModal}
+      footer={
+        <>
+          <Button size="small" onClick={() => void handleImportCharles()}>
+            Import Charles XML…
+          </Button>
+          <Button size="small" onClick={() => void handleExportJson()}>
+            Export Rules…
+          </Button>
+          <Button size="small" variant="primary" onClick={closeModal}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      {importReport ? (
+        <div className={styles.reportBanner} style={{ marginBottom: 10 }}>
+          Imported: SSL +{importReport.sslIncludesImported}, MapLocal +
+          {importReport.mapLocalImported}, MapRemote +{importReport.mapRemoteImported}, Rewrite +
+          {importReport.rewriteSetsImported} sets
+          {importReport.warnings.length > 0 ? ` (${importReport.warnings.length} note(s))` : ""}
+        </div>
+      ) : null}
+
+      <div className={styles.splitShell}>
+        <div className={styles.rail}>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "mapLocal" && styles.railBtnActive)}
+            onClick={() => setTool("mapLocal")}
+          >
+            <span>Map Local</span>
+            <span className="tabular">{mlRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "mapRemote" && styles.railBtnActive)}
+            onClick={() => setTool("mapRemote")}
+          >
+            <span>Map Remote</span>
+            <span className="tabular">{mrRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "rewrite" && styles.railBtnActive)}
+            onClick={() => setTool("rewrite")}
+          >
+            <span>Rewrite</span>
+            <span className="tabular">{rwRules.length}</span>
+          </button>
+        </div>
+
+        <div>
+          <div className={styles.rowBetween} style={{ marginBottom: 10 }}>
+            <label className={styles.toggleLabel}>
+              <input
+                type="checkbox"
+                checked={activeToolEnabled}
+                onChange={(e) => void toggleTool(tool, e.target.checked)}
+              />
+              <span>
+                Enable{" "}
+                {tool === "mapLocal"
+                  ? "Map Local"
+                  : tool === "mapRemote"
+                    ? "Map Remote"
+                    : "Rewrite"}
+              </span>
+            </label>
+          </div>
+
+          <div className={styles.formGrid} style={{ marginBottom: 10 }}>
+            <label className={styles.field}>
+              <span>Rule Name</span>
+              <Input
+                compact
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Descriptive name"
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Host Pattern</span>
+              <Input
+                compact
+                value={newHost}
+                onChange={(e) => setNewHost(e.target.value)}
+                placeholder="*.example.com"
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Path Glob</span>
+              <Input
+                compact
+                value={newPath}
+                onChange={(e) => setNewPath(e.target.value)}
+                placeholder="/v1/*"
+              />
+            </label>
+            {tool === "mapLocal" ? (
+              <label className={styles.field}>
+                <span>Local File Path (blank = inline JSON)</span>
+                <Input
+                  compact
+                  value={newTarget}
+                  onChange={(e) => setNewTarget(e.target.value)}
+                  placeholder="/mocks/data.json"
+                />
+              </label>
+            ) : tool === "mapRemote" ? (
+              <label className={styles.field}>
+                <span>Dest Host</span>
+                <Input
+                  compact
+                  value={newTarget}
+                  onChange={(e) => setNewTarget(e.target.value)}
+                  placeholder="127.0.0.1"
+                />
+              </label>
+            ) : (
+              <label className={styles.field}>
+                <span>Header Name</span>
+                <Input
+                  compact
+                  value={newHeaderName}
+                  onChange={(e) => setNewHeaderName(e.target.value)}
+                />
+              </label>
+            )}
+            {tool === "rewrite" ? (
+              <label className={styles.field}>
+                <span>Header Value</span>
+                <Input
+                  compact
+                  value={newHeaderVal}
+                  onChange={(e) => setNewHeaderVal(e.target.value)}
+                />
+              </label>
+            ) : (
+              <label className={styles.field}>
+                <span>{tool === "mapLocal" ? "HTTP Status" : "Dest Port"}</span>
+                <Input compact value={newStatus} onChange={(e) => setNewStatus(e.target.value)} />
+              </label>
+            )}
+            <div style={{ display: "flex", alignItems: "flex-end" }}>
+              <Button size="small" variant="primary" onClick={() => void addRule()}>
+                + Add Rule
+              </Button>
+            </div>
+          </div>
+
+          <div className={styles.listBox}>
+            {tool === "mapLocal"
+              ? mlRules.map((r, i) => (
+                  <div key={r.id} className={styles.listItem}>
+                    <div>
+                      <strong>{r.name}</strong>{" "}
+                      <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                        {r.matcher.host ?? "*"}
+                        {r.matcher.path ?? "*"} → {r.localPath ?? "inline"} ({r.status})
+                      </span>
+                    </div>
+                    <div className={styles.actionsInline}>
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() =>
+                          void moveRule(
+                            "mapLocal",
+                            mlRules.map((x) => x.id),
+                            i,
+                            -1,
+                          )
+                        }
+                      >
+                        ↑
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() =>
+                          void moveRule(
+                            "mapLocal",
+                            mlRules.map((x) => x.id),
+                            i,
+                            1,
+                          )
+                        }
+                      >
+                        ↓
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() => void deleteRule("mapLocal", r.id)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              : tool === "mapRemote"
+                ? mrRules.map((r, i) => (
+                    <div key={r.id} className={styles.listItem}>
+                      <div>
+                        <strong>{r.name}</strong>{" "}
+                        <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                          {r.matcher.host ?? "*"} → {r.destHost}:{r.destPort}
+                        </span>
+                      </div>
+                      <div className={styles.actionsInline}>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() =>
+                            void moveRule(
+                              "mapRemote",
+                              mrRules.map((x) => x.id),
+                              i,
+                              -1,
+                            )
+                          }
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() =>
+                            void moveRule(
+                              "mapRemote",
+                              mrRules.map((x) => x.id),
+                              i,
+                              1,
+                            )
+                          }
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() => void deleteRule("mapRemote", r.id)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                : rwRules.map((r, i) => (
+                    <div key={r.id} className={styles.listItem}>
+                      <div>
+                        <strong>{r.name}</strong>{" "}
+                        <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
+                          {r.matcher.host ?? "*"} ({r.actions.length} action)
+                        </span>
+                      </div>
+                      <div className={styles.actionsInline}>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() =>
+                            void moveRule(
+                              "rewrite",
+                              rwRules.map((x) => x.id),
+                              i,
+                              -1,
+                            )
+                          }
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() =>
+                            void moveRule(
+                              "rewrite",
+                              rwRules.map((x) => x.id),
+                              i,
+                              1,
+                            )
+                          }
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() => void deleteRule("rewrite", r.id)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+          </div>
+
+          <div className={styles.testerBox}>
+            <strong style={{ fontSize: "var(--och-fs-xs)" }}>
+              Live Rule Tester (evaluated in Rust via regex + fancy-regex)
+            </strong>
+            <div className={styles.rowBetween}>
+              <select
+                className={styles.selectInput}
+                value={testMethod}
+                onChange={(e) => setTestMethod(e.target.value)}
+              >
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+              <Input
+                compact
+                value={testUrl}
+                onChange={(e) => setTestUrl(e.target.value)}
+                style={{ flex: 1 }}
+              />
+              <Button size="small" onClick={() => void runTest()}>
+                Test URL
+              </Button>
+            </div>
+            {testResult ? (
+              <div className={styles.testerResult}>
+                SSL: {testResult.sslDecision} | MapLocal: {testResult.mapLocalRuleId ?? "none"} |
+                MapRemote: {testResult.mapRemoteTarget ?? "none"} | Rewrite:{" "}
+                {testResult.rewriteApplied ? "applied" : "none"}
+                {"\n"}Result URL: {testResult.resultingUrl}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </Drawer>
+  );
+};

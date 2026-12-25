@@ -1,0 +1,86 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--och-bg-canvas);
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--och-island-gap);
+  display: flex;
+}
+
+.statusBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--och-h-statusbar);
+  padding: 0 10px;
+  background: var(--och-bg-canvas);
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-xs);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.statusItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusBtn {
+  border: 0;
+  background: transparent;
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-xs);
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.statusBtn:hover {
+  background: var(--och-bg-hover);
+  color: var(--och-text-primary);
+}
+
+.statusSpacer {
+  flex: 1;
+}
+
+.watchdogBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 var(--och-island-gap) var(--och-island-gap);
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--och-status-4xx);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+  font-size: var(--och-fs-xs);
+  flex-shrink: 0;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-popup);
+  color: var(--och-text-primary);
+  box-shadow: var(--och-shadow-popup);
+  font-size: var(--och-fs-xs);
+  pointer-events: none;
+}

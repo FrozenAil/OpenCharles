@@ -7,12 +7,13 @@ pub mod ssl;
 
 pub use charles_xml::{CharlesImportReport, import_charles_xml};
 pub use engine::{
-    CompiledRuleSet, ResolvedMapLocal, ResolvedMapRemote, RuleEngine, infer_mime_from_ext,
+    CompiledRuleSet, ResolvedMapLocal, ResolvedMapRemote, RuleEngine, RuleTestResult,
+    infer_mime_from_ext,
 };
 pub use matcher::{CompiledMatcher, HeaderCondition, RequestMatchInput, RuleMatcher};
 pub use model::{
     MapLocalRule, MapRemoteRule, RewriteAction, RewriteActionKind, RewritePhase, RewriteRule,
-    RuleEntry, RuleSetConfig, TextMatch,
+    RuleEntry, RuleSetConfig, RuleToolKind, TextMatch,
 };
 pub use regex_router::{CompiledRegex, DEFAULT_BACKTRACK_LIMIT};
 pub use ssl::{

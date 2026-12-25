@@ -306,6 +306,24 @@ async fn forward_plain_http(
     let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
+    if is_ca_download_request(&flow_ctx.meta.host, &flow_ctx.meta.path) {
+        let pem = Bytes::copy_from_slice(ctx.ca.ca_cert_pem().as_bytes());
+        return emit_synthetic_response(
+            flow_id,
+            started_at_ms,
+            start,
+            req_bytes_acc.load(Ordering::Acquire),
+            200,
+            "application/x-x509-ca-cert".to_string(),
+            vec![HeaderPair::new(
+                "Content-Disposition",
+                "attachment; filename=\"opencharles-ca-cert.pem\"",
+            )],
+            pem,
+            &ctx,
+        );
+    }
+
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
         Ok(RuleVerdict::Continue) => {}
         Ok(RuleVerdict::RespondImmediate { status, reason }) => {
@@ -830,6 +848,24 @@ async fn forward_mitm_request(
     let mut proxy_req: ProxyRequest = Request::from_parts(parts, forward_body);
     let mut flow_ctx = FlowContext { meta };
 
+    if is_ca_download_request(&flow_ctx.meta.host, &flow_ctx.meta.path) {
+        let pem = Bytes::copy_from_slice(ctx.ca.ca_cert_pem().as_bytes());
+        return emit_synthetic_response(
+            flow_id,
+            started_at_ms,
+            start,
+            req_bytes_acc.load(Ordering::Acquire),
+            200,
+            "application/x-x509-ca-cert".to_string(),
+            vec![HeaderPair::new(
+                "Content-Disposition",
+                "attachment; filename=\"opencharles-ca-cert.pem\"",
+            )],
+            pem,
+            &ctx,
+        );
+    }
+
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
         Ok(RuleVerdict::Continue) => {}
         Ok(RuleVerdict::RespondImmediate { status, reason }) => {
@@ -1253,6 +1289,13 @@ async fn prepare_request_body(
     )
     .boxed();
     (None, req_body)
+}
+
+fn is_ca_download_request(host: &str, path: &str) -> bool {
+    let host_l = host.trim().to_ascii_lowercase();
+    let path_base = path.split('?').next().unwrap_or(path);
+    matches!(host_l.as_str(), "chls.pro" | "och.local" | "opencharles.local")
+        && matches!(path_base, "/ssl" | "/ca.pem" | "/ca.crt" | "/ca.cer")
 }
 
 #[allow(clippy::too_many_arguments)]

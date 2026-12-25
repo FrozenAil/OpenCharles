@@ -14,10 +14,24 @@ use crate::charles_xml::{CharlesImportReport, import_charles_xml};
 use crate::matcher::{CompiledMatcher, RequestMatchInput, normalize_host};
 use crate::model::{
     MapLocalRule, MapRemoteRule, RewriteActionKind, RewritePhase, RewriteRule, RuleEntry,
-    RuleSetConfig, TextMatch,
+    RuleSetConfig, RuleToolKind, TextMatch,
 };
 use crate::regex_router::CompiledRegex;
-use crate::ssl::{CompiledLocation, PinnedHostInfo, PinningTracker, SslDecision};
+use crate::ssl::{CompiledLocation, PinnedHostInfo, PinningTracker, SslDecision, SslProxyingConfig};
+use serde::{Deserialize, Serialize};
+
+/// Diagnostic outcome of evaluating a sample HTTP request against the active ruleset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTestResult {
+    pub ssl_decision: SslDecision,
+    pub map_local_rule_id: Option<String>,
+    pub map_local_status: Option<u16>,
+    pub map_remote_rule_id: Option<String>,
+    pub map_remote_target: Option<String>,
+    pub rewrite_applied: bool,
+    pub resulting_url: String,
+    pub resulting_headers: Vec<HeaderPair>,
+}
 
 /// Resolved Map Local synthetic response ready to send to the client.
 #[derive(Debug, Clone)]
@@ -160,25 +174,29 @@ impl CompiledRuleSet {
         }
 
         let mut map_local = Vec::new();
-        for rule in &cfg.map_local {
-            if !rule.enabled {
-                continue;
+        if cfg.map_local_enabled {
+            for rule in &cfg.map_local {
+                if !rule.enabled {
+                    continue;
+                }
+                map_local.push(CompiledMapLocal {
+                    matcher: CompiledMatcher::compile(&rule.matcher)?,
+                    raw: rule.clone(),
+                });
             }
-            map_local.push(CompiledMapLocal {
-                matcher: CompiledMatcher::compile(&rule.matcher)?,
-                raw: rule.clone(),
-            });
         }
 
         let mut map_remote = Vec::new();
-        for rule in &cfg.map_remote {
-            if !rule.enabled {
-                continue;
+        if cfg.map_remote_enabled {
+            for rule in &cfg.map_remote {
+                if !rule.enabled {
+                    continue;
+                }
+                map_remote.push(CompiledMapRemote {
+                    matcher: CompiledMatcher::compile(&rule.matcher)?,
+                    raw: rule.clone(),
+                });
             }
-            map_remote.push(CompiledMapRemote {
-                matcher: CompiledMatcher::compile(&rule.matcher)?,
-                raw: rule.clone(),
-            });
         }
 
         let mut rewrite = Vec::new();
@@ -187,111 +205,115 @@ impl CompiledRuleSet {
         let mut has_request_body_rewrites = false;
         let mut has_response_body_rewrites = false;
 
-        for rule in &cfg.rewrite {
-            if !rule.enabled {
-                continue;
-            }
-            let matcher = CompiledMatcher::compile(&rule.matcher)?;
-            let mut actions = Vec::new();
-            for act in &rule.actions {
-                if !act.enabled {
+        if cfg.rewrite_enabled {
+            for rule in &cfg.rewrite {
+                if !rule.enabled {
                     continue;
                 }
-                let is_body_mut = matches!(act.action, RewriteActionKind::RewriteBody { .. });
-                if matches!(act.phase, RewritePhase::Request | RewritePhase::Both) {
-                    has_req_rewrite = true;
-                    if is_body_mut || matcher.requires_body() {
-                        has_request_body_rewrites = true;
+                let matcher = CompiledMatcher::compile(&rule.matcher)?;
+                let mut actions = Vec::new();
+                for act in &rule.actions {
+                    if !act.enabled {
+                        continue;
                     }
-                }
-                if matches!(act.phase, RewritePhase::Response | RewritePhase::Both) {
-                    has_res_rewrite = true;
-                    if is_body_mut || matcher.requires_body() {
-                        has_response_body_rewrites = true;
-                    }
-                }
-                let compiled_kind = match &act.action {
-                    RewriteActionKind::AddHeader { name, value } => CompiledActionKind::AddHeader {
-                        name: name.clone(),
-                        value: value.clone(),
-                    },
-                    RewriteActionKind::ModifyHeader {
-                        name,
-                        value_match,
-                        new_name,
-                        new_value,
-                    } => CompiledActionKind::ModifyHeader {
-                        name_lower: name.trim().to_ascii_lowercase(),
-                        value_match: value_match
-                            .as_ref()
-                            .map(CompiledTextMatch::compile)
-                            .transpose()?,
-                        new_name: new_name.clone(),
-                        new_value: new_value.clone(),
-                    },
-                    RewriteActionKind::RemoveHeader { name } => {
-                        let glob = GlobBuilder::new(&name.trim().to_ascii_lowercase())
-                            .case_insensitive(true)
-                            .build()
-                            .map_err(|e| {
-                                OchError::config(format!("invalid header glob '{name}': {e}"))
-                            })?;
-                        CompiledActionKind::RemoveHeader {
-                            name_matcher: glob.compile_matcher(),
+                    let is_body_mut = matches!(act.action, RewriteActionKind::RewriteBody { .. });
+                    if matches!(act.phase, RewritePhase::Request | RewritePhase::Both) {
+                        has_req_rewrite = true;
+                        if is_body_mut || matcher.requires_body() {
+                            has_request_body_rewrites = true;
                         }
                     }
-                    RewriteActionKind::SetHost { host } => {
-                        CompiledActionKind::SetHost { host: host.clone() }
+                    if matches!(act.phase, RewritePhase::Response | RewritePhase::Both) {
+                        has_res_rewrite = true;
+                        if is_body_mut || matcher.requires_body() {
+                            has_response_body_rewrites = true;
+                        }
                     }
-                    RewriteActionKind::RewritePath {
-                        match_spec,
-                        replace_with,
-                    } => CompiledActionKind::RewritePath {
-                        match_spec: CompiledTextMatch::compile(match_spec)?,
-                        replace_with: replace_with.clone(),
-                    },
-                    RewriteActionKind::SetQueryParam { name, value } => {
-                        CompiledActionKind::SetQueryParam {
+                    let compiled_kind = match &act.action {
+                        RewriteActionKind::AddHeader { name, value } => {
+                            CompiledActionKind::AddHeader {
+                                name: name.clone(),
+                                value: value.clone(),
+                            }
+                        }
+                        RewriteActionKind::ModifyHeader {
+                            name,
+                            value_match,
+                            new_name,
+                            new_value,
+                        } => CompiledActionKind::ModifyHeader {
+                            name_lower: name.trim().to_ascii_lowercase(),
+                            value_match: value_match
+                                .as_ref()
+                                .map(CompiledTextMatch::compile)
+                                .transpose()?,
+                            new_name: new_name.clone(),
+                            new_value: new_value.clone(),
+                        },
+                        RewriteActionKind::RemoveHeader { name } => {
+                            let glob = GlobBuilder::new(&name.trim().to_ascii_lowercase())
+                                .case_insensitive(true)
+                                .build()
+                                .map_err(|e| {
+                                    OchError::config(format!("invalid header glob '{name}': {e}"))
+                                })?;
+                            CompiledActionKind::RemoveHeader {
+                                name_matcher: glob.compile_matcher(),
+                            }
+                        }
+                        RewriteActionKind::SetHost { host } => {
+                            CompiledActionKind::SetHost { host: host.clone() }
+                        }
+                        RewriteActionKind::RewritePath {
+                            match_spec,
+                            replace_with,
+                        } => CompiledActionKind::RewritePath {
+                            match_spec: CompiledTextMatch::compile(match_spec)?,
+                            replace_with: replace_with.clone(),
+                        },
+                        RewriteActionKind::SetQueryParam { name, value } => {
+                            CompiledActionKind::SetQueryParam {
+                                name: name.clone(),
+                                value: value.clone(),
+                            }
+                        }
+                        RewriteActionKind::ModifyQueryParam {
+                            name,
+                            value_match,
+                            new_value,
+                        } => CompiledActionKind::ModifyQueryParam {
                             name: name.clone(),
-                            value: value.clone(),
+                            value_match: value_match
+                                .as_ref()
+                                .map(CompiledTextMatch::compile)
+                                .transpose()?,
+                            new_value: new_value.clone(),
+                        },
+                        RewriteActionKind::RemoveQueryParam { name } => {
+                            CompiledActionKind::RemoveQueryParam { name: name.clone() }
                         }
-                    }
-                    RewriteActionKind::ModifyQueryParam {
-                        name,
-                        value_match,
-                        new_value,
-                    } => CompiledActionKind::ModifyQueryParam {
-                        name: name.clone(),
-                        value_match: value_match
-                            .as_ref()
-                            .map(CompiledTextMatch::compile)
-                            .transpose()?,
-                        new_value: new_value.clone(),
-                    },
-                    RewriteActionKind::RemoveQueryParam { name } => {
-                        CompiledActionKind::RemoveQueryParam { name: name.clone() }
-                    }
-                    RewriteActionKind::SetStatusCode { from, to } => {
-                        CompiledActionKind::SetStatusCode {
-                            from: *from,
-                            to: *to,
+                        RewriteActionKind::SetStatusCode { from, to } => {
+                            CompiledActionKind::SetStatusCode {
+                                from: *from,
+                                to: *to,
+                            }
                         }
-                    }
-                    RewriteActionKind::RewriteBody {
-                        match_spec,
-                        replace_with,
-                    } => CompiledActionKind::RewriteBody {
-                        match_spec: CompiledTextMatch::compile(match_spec)?,
-                        replace_with: replace_with.clone(),
-                    },
-                };
-                actions.push(CompiledRewriteAction {
-                    phase: act.phase,
-                    action: compiled_kind,
-                });
-            }
-            if !actions.is_empty() {
-                rewrite.push(CompiledRewrite { matcher, actions });
+                        RewriteActionKind::RewriteBody {
+                            match_spec,
+                            replace_with,
+                        } => CompiledActionKind::RewriteBody {
+                            match_spec: CompiledTextMatch::compile(match_spec)?,
+                            replace_with: replace_with.clone(),
+                        },
+                    };
+                    actions.push(CompiledRewriteAction {
+                        phase: act.phase,
+                        action: compiled_kind,
+                    });
+                }
+                if !actions.is_empty() {
+                    rewrite.push(CompiledRewrite { matcher, actions });
+                }
             }
         }
 
@@ -882,6 +904,205 @@ impl RuleEngine {
 
     pub fn list_pinned_hosts(&self) -> Vec<PinnedHostInfo> {
         self.pinning.list_pinned()
+    }
+
+    pub fn set_tool_enabled(&self, tool: RuleToolKind, enabled: bool) -> Result<(), OchError> {
+        let mut cfg = self.config.lock().clone();
+        match tool {
+            RuleToolKind::MapLocal => cfg.map_local_enabled = enabled,
+            RuleToolKind::MapRemote => cfg.map_remote_enabled = enabled,
+            RuleToolKind::Rewrite => cfg.rewrite_enabled = enabled,
+        }
+        let compiled = CompiledRuleSet::compile(&cfg)?;
+        *self.config.lock() = cfg;
+        self.compiled.store(Arc::new(compiled));
+        Ok(())
+    }
+
+    pub fn reorder_rules(&self, tool: RuleToolKind, ordered_ids: &[String]) -> Result<(), OchError> {
+        let mut cfg = self.config.lock().clone();
+        match tool {
+            RuleToolKind::MapLocal => reorder_by_id(&mut cfg.map_local, ordered_ids, |r| &r.id),
+            RuleToolKind::MapRemote => reorder_by_id(&mut cfg.map_remote, ordered_ids, |r| &r.id),
+            RuleToolKind::Rewrite => reorder_by_id(&mut cfg.rewrite, ordered_ids, |r| &r.id),
+        }
+        let compiled = CompiledRuleSet::compile(&cfg)?;
+        *self.config.lock() = cfg;
+        self.compiled.store(Arc::new(compiled));
+        Ok(())
+    }
+
+    pub fn update_ssl_proxying(&self, ssl: SslProxyingConfig) -> Result<SslProxyingConfig, OchError> {
+        let mut cfg = self.config.lock().clone();
+        cfg.ssl_proxying = ssl.clone();
+        let compiled = CompiledRuleSet::compile(&cfg)?;
+        *self.config.lock() = cfg;
+        self.compiled.store(Arc::new(compiled));
+        Ok(ssl)
+    }
+
+    pub fn quick_toggle_ssl_host(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        enable: bool,
+    ) -> Result<SslProxyingConfig, OchError> {
+        let host_norm = normalize_host(host);
+        if host_norm.is_empty() {
+            return Err(OchError::invalid_input("SSL host cannot be empty"));
+        }
+        let mut cfg = self.config.lock().clone();
+        if enable {
+            cfg.ssl_proxying.enabled = true;
+            cfg.ssl_proxying
+                .exclude
+                .retain(|l| !(l.host.eq_ignore_ascii_case(&host_norm) && (l.port == port || l.port.is_none())));
+            if !cfg
+                .ssl_proxying
+                .include
+                .iter()
+                .any(|l| l.host.eq_ignore_ascii_case(&host_norm) && l.port == port)
+            {
+                cfg.ssl_proxying
+                    .include
+                    .push(crate::ssl::LocationPattern::new(host_norm.clone(), port));
+            }
+            self.pinning.unpin(&host_norm);
+        } else {
+            cfg.ssl_proxying
+                .include
+                .retain(|l| !(l.host.eq_ignore_ascii_case(&host_norm) && (port.is_none() || l.port == port)));
+        }
+        let updated = cfg.ssl_proxying.clone();
+        let compiled = CompiledRuleSet::compile(&cfg)?;
+        *self.config.lock() = cfg;
+        self.compiled.store(Arc::new(compiled));
+        Ok(updated)
+    }
+
+    /// Evaluates a sample URL and headers against the active compiled ruleset (using Rust `regex` + `fancy-regex`).
+    pub fn test_url_match(
+        &self,
+        method: &str,
+        url: &str,
+        sample_headers: &[HeaderPair],
+    ) -> Result<RuleTestResult, OchError> {
+        let (scheme, mut host, port, mut path, mut query) = parse_sample_url(url)?;
+        let snap = self.compiled.load();
+        let ssl_decision = snap.decide_ssl(&host, port, &self.pinning);
+
+        let mut headers = sample_headers.to_vec();
+        let mut body: Option<String> = None;
+        let rewrite_applied = snap.apply_request_rewrites(
+            &scheme,
+            method,
+            &mut host,
+            port,
+            &mut path,
+            &mut query,
+            &mut headers,
+            &mut body,
+        );
+
+        let match_input = RequestMatchInput {
+            scheme: &scheme,
+            method,
+            host: &host,
+            port,
+            path: &path,
+            query: &query,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+
+        let map_local = snap.evaluate_map_local(&match_input);
+        let map_remote = snap.evaluate_map_remote(&match_input);
+
+        let resulting_url = if let Some(ref mr) = map_remote {
+            let auth = format_sample_authority(&mr.host, &mr.scheme, mr.port);
+            format!("{}://{}{}", mr.scheme, auth, mr.path_and_query)
+        } else {
+            let auth = format_sample_authority(&host, &scheme, port);
+            if query.is_empty() {
+                format!("{scheme}://{auth}{path}")
+            } else {
+                format!("{scheme}://{auth}{path}?{query}")
+            }
+        };
+
+        Ok(RuleTestResult {
+            ssl_decision,
+            map_local_rule_id: map_local.as_ref().map(|m| m.rule_id.clone()),
+            map_local_status: map_local.as_ref().map(|m| m.status),
+            map_remote_rule_id: map_remote.as_ref().map(|m| m.rule_id.clone()),
+            map_remote_target: map_remote
+                .as_ref()
+                .map(|mr| format!("{}://{}{}", mr.scheme, format_sample_authority(&mr.host, &mr.scheme, mr.port), mr.path_and_query)),
+            rewrite_applied,
+            resulting_url,
+            resulting_headers: headers,
+        })
+    }
+}
+
+fn reorder_by_id<T>(items: &mut Vec<T>, ordered_ids: &[String], id_of: fn(&T) -> &str) {
+    let mut next = Vec::with_capacity(items.len());
+    for wanted in ordered_ids {
+        if let Some(pos) = items.iter().position(|item| id_of(item) == wanted) {
+            next.push(items.remove(pos));
+        }
+    }
+    next.append(items);
+    *items = next;
+}
+
+fn parse_sample_url(url: &str) -> Result<(String, String, u16, String, String), OchError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(OchError::invalid_input("sample URL cannot be empty"));
+    }
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((s, r)) => (s.to_ascii_lowercase(), r),
+        None => ("https".to_string(), trimmed),
+    };
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let default_port = if scheme == "https" || scheme == "wss" { 443 } else { 80 };
+    let (host, port) = if let Some(after) = authority.strip_prefix('[') {
+        match after.split_once("]:") {
+            Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(default_port)),
+            None => (after.trim_end_matches(']').to_string(), default_port),
+        }
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if let Ok(port_num) = p.parse::<u16>() {
+            (h.to_string(), port_num)
+        } else {
+            (authority.to_string(), default_port)
+        }
+    } else {
+        (authority.to_string(), default_port)
+    };
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (path_and_query.to_string(), String::new()),
+    };
+    Ok((scheme, host, port, path, query))
+}
+
+fn format_sample_authority(host: &str, scheme: &str, port: u16) -> String {
+    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+        443
+    } else {
+        80
+    };
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else if port == default_port {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
     }
 }
 

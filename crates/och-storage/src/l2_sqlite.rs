@@ -17,6 +17,7 @@ const MICRO_BATCH_SIZE: usize = 256;
 
 enum WriteCmd {
     Event(Box<FlowLifecycleEvent>),
+    Clear(oneshot::Sender<Result<(), String>>),
     Flush(oneshot::Sender<Result<(), String>>),
     Shutdown(oneshot::Sender<Result<(), String>>),
 }
@@ -57,6 +58,18 @@ impl SqliteIndex {
         self.tx
             .send(WriteCmd::Event(Box::new(event)))
             .map_err(|_| OchError::storage("sqlite writer thread has stopped"))
+    }
+
+    pub async fn clear_all(&self) -> Result<(), OchError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriteCmd::Clear(reply_tx))
+            .map_err(|_| OchError::storage("sqlite writer thread has stopped"))?;
+        match reply_rx.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(msg)) => Err(OchError::storage(msg)),
+            Err(_) => Err(OchError::storage("sqlite clear reply channel dropped")),
+        }
     }
 
     pub async fn flush(&self) -> Result<(), OchError> {
@@ -247,6 +260,14 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<WriteCmd>) {
                     let _ = commit_batch(&mut conn, &mut batch);
                     deadline = None;
                 }
+            }
+            Ok(WriteCmd::Clear(reply)) => {
+                batch.clear();
+                deadline = None;
+                let res = conn
+                    .execute_batch("DELETE FROM flows; DELETE FROM flows_fts;")
+                    .map_err(|e| format!("sqlite clear failed: {e}"));
+                let _ = reply.send(res);
             }
             Ok(WriteCmd::Flush(reply)) => {
                 let res = commit_batch(&mut conn, &mut batch);

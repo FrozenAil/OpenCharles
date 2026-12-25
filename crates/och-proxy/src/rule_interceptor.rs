@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -18,15 +19,26 @@ const MAX_REWRITE_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Interceptor backed by lock-free [`RuleEngine`] (`ArcSwap<CompiledRuleSet>` + Adaptive Pinning).
 pub struct RuleBasedTrafficInterceptor {
     rules: Arc<RuleEngine>,
-    strip_alt_svc: bool,
+    strip_alt_svc: Arc<AtomicBool>,
 }
 
 impl RuleBasedTrafficInterceptor {
     pub fn new(rules: Arc<RuleEngine>, strip_alt_svc: bool) -> Self {
         Self {
             rules,
+            strip_alt_svc: Arc::new(AtomicBool::new(strip_alt_svc)),
+        }
+    }
+
+    pub fn new_shared(rules: Arc<RuleEngine>, strip_alt_svc: Arc<AtomicBool>) -> Self {
+        Self {
+            rules,
             strip_alt_svc,
         }
+    }
+
+    pub fn strip_alt_svc_flag(&self) -> &Arc<AtomicBool> {
+        &self.strip_alt_svc
     }
 
     pub fn rules(&self) -> &Arc<RuleEngine> {
@@ -189,7 +201,7 @@ impl TrafficInterceptor for RuleBasedTrafficInterceptor {
         ctx: &mut FlowContext,
         res: &mut ProxyResponse,
     ) -> Result<RuleVerdict, OchError> {
-        if self.strip_alt_svc {
+        if self.strip_alt_svc.load(Ordering::Acquire) {
             res.headers_mut().remove(ALT_SVC);
         }
         let snap = self.rules.snapshot();

@@ -1,3 +1,4 @@
+pub mod desktop_ops;
 pub mod frame;
 
 use std::collections::HashMap;
@@ -5,7 +6,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,7 +28,8 @@ use och_proxy::{
 };
 use och_redact::Redactor;
 use och_rules::{
-    CharlesImportReport, LocationPattern, RuleEngine, RuleEntry, RuleSetConfig,
+    CharlesImportReport, LocationPattern, RuleEngine, RuleEntry, RuleSetConfig, RuleTestResult,
+    RuleToolKind, SslProxyingConfig,
 };
 use och_storage::{StorageConfig, StorageEngine};
 use och_tls::RustlsUpstreamProvider;
@@ -41,6 +43,13 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
+pub use desktop_ops::{
+    BlobWindow, CaTrustInfo, CasBlobWindow, ComposeDraft, ComposeHeader,
+    DesktopProxyCaptureManager, McpClientSnippets, ProxyCaptureMode, RepeatAdvancedParams,
+    RepeatSummary, SessionExportFormat, SessionExportParams, SessionExportReport,
+    SessionExportScope, SessionImportReport, SystemProxyStatus, parse_curl_to_draft,
+    process_rss_bytes_current,
+};
 pub use frame::{decode_viewport_frame, encode_viewport_frame};
 
 pub const VIEWPORT_TICK_INTERVAL: Duration = Duration::from_millis(33); // ~30 Hz
@@ -133,7 +142,9 @@ pub struct OpenCharlesHost {
     ai_traces: Arc<AiTraceStore>,
     replay_map: Arc<parking_lot::Mutex<HashMap<String, FlowId>>>,
     redactor: Redactor,
+    strip_alt_svc: Arc<AtomicBool>,
     viewport_query: Arc<RwLock<ViewportQuery>>,
+    query_seq: Arc<AtomicU64>,
     frame_tx: broadcast::Sender<Bytes>,
     ticker_shutdown_tx: watch::Sender<bool>,
     ticker_task: Option<JoinHandle<()>>,
@@ -176,9 +187,10 @@ impl OpenCharlesHost {
         let ai_traces = Arc::new(AiTraceStore::default());
         let replay_map = Arc::new(parking_lot::Mutex::new(HashMap::new()));
         let storage = Arc::new(StorageEngine::open(&config.data_dir, config.storage)?);
-        let interceptor = Arc::new(RuleBasedTrafficInterceptor::new(
+        let strip_alt_svc = Arc::new(AtomicBool::new(config.strip_alt_svc));
+        let interceptor = Arc::new(RuleBasedTrafficInterceptor::new_shared(
             Arc::clone(&rules),
-            config.strip_alt_svc,
+            Arc::clone(&strip_alt_svc),
         ));
 
         let proxy = ProxyServer::bind_with_extensions(
@@ -223,16 +235,19 @@ impl OpenCharlesHost {
         };
 
         let viewport_query = Arc::new(RwLock::new(ViewportQuery::default()));
+        let query_seq = Arc::new(AtomicU64::new(0));
         let (frame_tx, _rx) = broadcast::channel::<Bytes>(16);
         let (ticker_shutdown_tx, mut ticker_shutdown_rx) = watch::channel(false);
 
         let ticker_storage = Arc::clone(&storage);
         let ticker_query = Arc::clone(&viewport_query);
+        let ticker_qseq = Arc::clone(&query_seq);
         let ticker_tx = frame_tx.clone();
         let ticker_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(VIEWPORT_TICK_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut last_revision = u64::MAX;
+            let mut last_qseq = u64::MAX;
             loop {
                 tokio::select! {
                     biased;
@@ -243,10 +258,12 @@ impl OpenCharlesHost {
                     }
                     _ = interval.tick() => {
                         let rev = ticker_storage.revision();
-                        if rev != last_revision && ticker_tx.receiver_count() > 0 {
+                        let qseq = ticker_qseq.load(Ordering::Acquire);
+                        if (rev != last_revision || qseq != last_qseq) && ticker_tx.receiver_count() > 0 {
                             let query = ticker_query.read().clone();
                             let snap = ticker_storage.query_viewport_sync(&query);
                             last_revision = snap.revision;
+                            last_qseq = qseq;
                             let frame = encode_viewport_frame(&snap);
                             let _ = ticker_tx.send(frame);
                         }
@@ -264,7 +281,9 @@ impl OpenCharlesHost {
             ai_traces,
             replay_map,
             redactor: Redactor::new(),
+            strip_alt_svc,
             viewport_query,
+            query_seq,
             frame_tx,
             ticker_shutdown_tx,
             ticker_task: Some(ticker_task),
@@ -296,6 +315,59 @@ impl OpenCharlesHost {
 
     pub fn list_rules(&self) -> RuleSetConfig {
         self.rules.get_config()
+    }
+
+    pub fn strip_alt_svc(&self) -> bool {
+        self.strip_alt_svc.load(Ordering::Acquire)
+    }
+
+    pub fn set_strip_alt_svc(&self, enabled: bool) {
+        self.strip_alt_svc.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_rule_tool_enabled(&self, tool: RuleToolKind, enabled: bool) -> Result<(), OchError> {
+        self.rules.set_tool_enabled(tool, enabled)
+    }
+
+    pub fn reorder_rules(
+        &self,
+        tool: RuleToolKind,
+        ordered_ids: &[String],
+    ) -> Result<(), OchError> {
+        self.rules.reorder_rules(tool, ordered_ids)
+    }
+
+    pub fn update_ssl_proxying(
+        &self,
+        ssl: SslProxyingConfig,
+    ) -> Result<SslProxyingConfig, OchError> {
+        self.rules.update_ssl_proxying(ssl)
+    }
+
+    pub fn quick_toggle_ssl_host(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        enable: bool,
+    ) -> Result<SslProxyingConfig, OchError> {
+        self.rules.quick_toggle_ssl_host(host, port, enable)
+    }
+
+    pub fn test_rule_url_match(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[och_core::HeaderPair],
+    ) -> Result<RuleTestResult, OchError> {
+        self.rules.test_url_match(method, url, headers)
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.storage.is_recording()
+    }
+
+    pub fn set_recording(&self, enabled: bool) -> bool {
+        self.storage.set_recording(enabled)
     }
 
     pub fn upsert_rule(&self, entry: RuleEntry) -> Result<String, OchError> {
@@ -385,7 +457,16 @@ impl OpenCharlesHost {
         if clear_pinned {
             self.rules.pinning().clear();
         }
+        self.broadcast_current_frame();
         cleared
+    }
+
+    /// Clears L1, L2 SQLite index/FTS5, AI traces, and optionally pinned hosts, broadcasting an empty viewport frame.
+    pub async fn clear_session_full(&self, clear_pinned: bool) -> Result<usize, OchError> {
+        let cleared = self.clear_session(clear_pinned);
+        self.storage.l2().clear_all().await?;
+        self.broadcast_current_frame();
+        Ok(cleared)
     }
 
     pub fn redactor(&self) -> Redactor {
@@ -421,8 +502,25 @@ impl OpenCharlesHost {
         }
     }
 
+    pub fn current_viewport_frame(&self) -> Bytes {
+        let query = self.viewport_query.read().clone();
+        let snap = self.storage.query_viewport_sync(&query);
+        encode_viewport_frame(&snap)
+    }
+
+    pub fn broadcast_current_frame(&self) {
+        if self.frame_tx.receiver_count() > 0 {
+            let _ = self.frame_tx.send(self.current_viewport_frame());
+        }
+    }
+
     pub fn set_viewport_query(&self, query: ViewportQuery) {
-        *self.viewport_query.write() = query;
+        *self.viewport_query.write() = query.clone();
+        self.query_seq.fetch_add(1, Ordering::Release);
+        if self.frame_tx.receiver_count() > 0 {
+            let snap = self.storage.query_viewport_sync(&query);
+            let _ = self.frame_tx.send(encode_viewport_frame(&snap));
+        }
     }
 
     pub fn subscribe_viewport_frames(&self) -> broadcast::Receiver<Bytes> {
@@ -681,7 +779,54 @@ mod tests {
 
         let encoded = encode_viewport_frame(&snapshot);
         assert!(encoded.starts_with(b"OCHV"));
+        assert_eq!(encoded.len(), 52 + (4 + 14 + 4 + 5 + 2 + 8 + 8 + 8 + 1) + (8 + 1 + 1 + 2 + 2 + 4 + 5 + 4 + 4 + 4 + 14 + 4 + 20 + 1 + 4 + 17 + 8 + 8 + 8 + 8 + 1) + (8 + 1 + 1 + 2 + 2 + 4 + 5 + 4 + 3 + 4 + 14 + 4 + 10 + 1 + 8 + 8 + 8 + 8 + 1 + 4 + 13));
         let decoded = decode_viewport_frame(&encoded).expect("decode viewport frame");
         assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn parse_curl_handles_quotes_headers_data_and_basic_auth() {
+        let cmd = "curl -X POST \\\n  -H 'Content-Type: application/json' \\\n  -u alice:secret \\\n  --data-raw '{\"hello\":\"world\"}' \\\n  'https://api.example.com/v1/messages'";
+        let draft = parse_curl_to_draft(cmd).expect("parse curl");
+        assert_eq!(draft.method, "POST");
+        assert_eq!(draft.url, "https://api.example.com/v1/messages");
+        assert_eq!(draft.body_text, r#"{"hello":"world"}"#);
+        assert!(draft.headers.iter().any(|h| h.name == "Content-Type" && h.value == "application/json"));
+        assert!(draft.headers.iter().any(|h| h.name == "Authorization" && h.value.starts_with("Basic ")));
+    }
+
+    #[tokio::test]
+    async fn proxy_serves_ca_pem_on_chls_pro_ssl_and_dry_run_proxy_is_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = OpenCharlesHost::start(HostConfig {
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            data_dir: dir.path().to_path_buf(),
+            ..HostConfig::default()
+        })
+        .await
+        .unwrap();
+
+        let mut tcp = TcpStream::connect(host.listen_addr()).await.unwrap();
+        tcp.write_all(b"GET http://chls.pro/ssl HTTP/1.1\r\nHost: chls.pro\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut raw = Vec::new();
+        tcp.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "unexpected response: {text}");
+        assert!(text.contains("BEGIN CERTIFICATE"));
+
+        let mut mgr = DesktopProxyCaptureManager::new(
+            ProxyCaptureMode::DryRun,
+            host.listen_addr(),
+            dir.path().to_path_buf(),
+        );
+        let st_on = mgr.set_enabled(true).unwrap();
+        assert!(st_on.enabled);
+        assert_eq!(st_on.mode, ProxyCaptureMode::DryRun);
+        mgr.shutdown();
+        assert!(!mgr.status().enabled);
+
+        host.shutdown().await.unwrap();
     }
 }

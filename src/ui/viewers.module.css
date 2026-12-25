@@ -1,0 +1,168 @@
+.codeViewerRoot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--och-bg-island);
+}
+
+.codeViewerMount {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  user-select: text;
+}
+
+.chunkBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--och-border-hairline);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+  font-size: var(--och-fs-xs);
+  flex-shrink: 0;
+}
+
+.chunkControls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jsonTreeRoot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--och-bg-island);
+}
+
+.jsonTreeToolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  flex-shrink: 0;
+}
+
+.jsonTreeScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.jsonRow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding-right: 8px;
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.jsonRow:hover {
+  background: var(--och-bg-hover);
+}
+
+.jsonKey {
+  color: var(--och-syn-key);
+  font-weight: 500;
+}
+
+.jsonStr {
+  color: var(--och-syn-string);
+}
+
+.jsonNum {
+  color: var(--och-syn-number);
+}
+
+.jsonBool {
+  color: var(--och-syn-keyword);
+}
+
+.jsonNull {
+  color: var(--och-text-faint);
+}
+
+.jsonMeta {
+  color: var(--och-text-secondary);
+}
+
+.hexRoot {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  background: var(--och-bg-island);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+  user-select: text;
+}
+
+.hexRow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: 78px 1fr 140px;
+  gap: 12px;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.hexOffset {
+  color: var(--och-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.hexBytes {
+  color: var(--och-text-primary);
+}
+
+.hexAscii {
+  color: var(--och-text-secondary);
+}
+
+.diffRoot {
+  width: 100%;
+  height: 100%;
+  min-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  background: var(--och-bg-island);
+  user-select: text;
+}
+
+.qrWrap {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+}

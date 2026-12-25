@@ -4,6 +4,7 @@ pub mod l2_sqlite;
 pub mod l3_blob;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -80,6 +81,7 @@ pub struct StorageEngine {
     l1: HotRingBuffer,
     l2: SqliteIndex,
     l3: CasBlobStore,
+    recording: AtomicBool,
 }
 
 impl StorageEngine {
@@ -87,7 +89,21 @@ impl StorageEngine {
         let l1 = HotRingBuffer::new(config.l1_capacity);
         let l2 = SqliteIndex::open(base_dir)?;
         let l3 = CasBlobStore::open(base_dir, config.max_body_bytes)?;
-        Ok(Self { l1, l2, l3 })
+        Ok(Self {
+            l1,
+            l2,
+            l3,
+            recording: AtomicBool::new(true),
+        })
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::Acquire)
+    }
+
+    pub fn set_recording(&self, enabled: bool) -> bool {
+        self.recording.store(enabled, Ordering::Release);
+        enabled
     }
 
     pub fn l1(&self) -> &HotRingBuffer {
@@ -107,6 +123,20 @@ impl StorageEngine {
     }
 
     pub fn record_event_sync(&self, event: FlowLifecycleEvent) -> Result<(), OchError> {
+        if !self.is_recording() {
+            match &event {
+                FlowLifecycleEvent::Started { .. } => return Ok(()),
+                FlowLifecycleEvent::RequestBodyRecorded { id, .. }
+                | FlowLifecycleEvent::ResponseHead { id, .. }
+                | FlowLifecycleEvent::Completed { id, .. }
+                | FlowLifecycleEvent::TunnelClosed { id, .. }
+                | FlowLifecycleEvent::Failed { id, .. } => {
+                    if self.l1.get(*id).is_none() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.l1.apply_event(&event);
         self.l2.enqueue(event)
     }
@@ -172,6 +202,9 @@ impl StorageSink for StorageEngine {
         flow_id: FlowId,
         part: BodyPart,
     ) -> Option<AsyncBlobRecorder> {
+        if !self.is_recording() && self.l1.get(flow_id).is_none() {
+            return None;
+        }
         Some(self.l3.create_async_recorder(flow_id, part))
     }
 

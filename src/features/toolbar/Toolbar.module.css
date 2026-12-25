@@ -1,0 +1,135 @@
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--och-h-titlebar);
+  padding: 0 10px;
+  background: var(--och-bg-canvas);
+  flex-shrink: 0;
+  overflow: hidden;
+  -webkit-app-region: drag;
+}
+
+.toolbarMacInset {
+  padding-left: 72px;
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.divider {
+  width: 1px;
+  height: 18px;
+  background: var(--och-border-control);
+  flex-shrink: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  -webkit-app-region: no-drag;
+}
+
+.segBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segBtnActive {
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+}
+
+.spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.recordDotActive {
+  color: var(--och-record-active);
+}
+
+.mcpCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcpHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcpTitle {
+  font-weight: 600;
+  font-size: var(--och-fs-sm);
+  color: var(--och-text-primary);
+}
+
+.mcpGate {
+  font-size: var(--och-fs-xs);
+  color: var(--och-status-2xx);
+  background: var(--och-status-2xx-bg);
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+
+.snippetList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.snippetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  font-size: var(--och-fs-xs);
+}
+
+.searchTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-control);
+  background: var(--och-bg-island);
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.searchTrigger:hover {
+  background: var(--och-bg-hover);
+  color: var(--och-text-primary);
+}

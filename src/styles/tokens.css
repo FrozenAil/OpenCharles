@@ -1,0 +1,145 @@
+:root,
+:root[data-theme="light"] {
+  --och-bg-canvas: #e9eaee;
+  --och-bg-island: #ffffff;
+  --och-bg-elevated: #f7f8fa;
+  --och-bg-popup: #ffffff;
+  --och-bg-hover: #f1f3f8;
+  --och-bg-selected: #d8e6ff;
+  --och-bg-selected-inactive: #eaecf0;
+  --och-border-hairline: #e1e4ea;
+  --och-border-control: #cfd3dc;
+  --och-text-primary: #14171f;
+  --och-text-secondary: #5c6370;
+  --och-text-faint: #949ba8;
+  --och-accent-primary: #2563eb;
+  --och-accent-hover: #1d4ed8;
+  --och-accent-bg: #dbeafe;
+  --och-accent-text: #ffffff;
+  --och-method-get: #0f766e;
+  --och-method-post: #1d4ed8;
+  --och-method-delete: #b91c1c;
+  --och-method-other: #5c6370;
+  --och-status-2xx: #15803d;
+  --och-status-2xx-bg: #dcfce7;
+  --och-status-3xx: #0369a1;
+  --och-status-3xx-bg: #e0f2fe;
+  --och-status-4xx: #b45309;
+  --och-status-4xx-bg: #fef3c7;
+  --och-status-5xx: #dc2626;
+  --och-status-5xx-bg: #fee2e2;
+  --och-record-active: #dc2626;
+  --och-badge-mitm: #4338ca;
+  --och-badge-mitm-bg: #e0e7ff;
+  --och-badge-tunnel: #64748b;
+  --och-badge-tunnel-bg: #f1f5f9;
+  --och-badge-ai: #7c3aed;
+  --och-badge-ai-bg: #f3e8ff;
+  --och-diff-added-bg: #dcfce7;
+  --och-diff-removed-bg: #fee2e2;
+  --och-syn-keyword: #7c3aed;
+  --och-syn-string: #15803d;
+  --och-syn-number: #b45309;
+  --och-syn-key: #1d4ed8;
+  --och-syn-comment: #949ba8;
+  --och-checker-a: #f1f3f8;
+  --och-checker-b: #ffffff;
+  --och-waterfall-dns: #0369a1;
+  --och-waterfall-tcp: #b45309;
+  --och-waterfall-tls: #7c3aed;
+  --och-waterfall-ttfb: #15803d;
+  --och-waterfall-download: #2563eb;
+  --och-shadow-popup: 0 6px 20px #0000001f;
+  --och-shadow-dialog: 0 0 0 1px #00000014, 0 16px 40px #00000029;
+  --och-scrollbar-thumb: #cfd3dc;
+  --och-scrollbar-thumb-hover: #949ba8;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --och-bg-canvas: #121418;
+  --och-bg-island: #191a1c;
+  --och-bg-elevated: #212328;
+  --och-bg-popup: #26282e;
+  --och-bg-hover: #252830;
+  --och-bg-selected: #1f365c;
+  --och-bg-selected-inactive: #282b33;
+  --och-border-hairline: #282c35;
+  --och-border-control: #3e434d;
+  --och-text-primary: #e4e7ed;
+  --och-text-secondary: #969dab;
+  --och-text-faint: #5f6673;
+  --och-accent-primary: #5b9bff;
+  --och-accent-hover: #7ab0ff;
+  --och-accent-bg: #1e3a5f;
+  --och-accent-text: #0f172a;
+  --och-method-get: #2dd4bf;
+  --och-method-post: #60a5fa;
+  --och-method-delete: #f87171;
+  --och-method-other: #969dab;
+  --och-status-2xx: #4ade80;
+  --och-status-2xx-bg: #193827;
+  --och-status-3xx: #38bdf8;
+  --och-status-3xx-bg: #172f42;
+  --och-status-4xx: #fbbf24;
+  --och-status-4xx-bg: #3b2c15;
+  --och-status-5xx: #f87171;
+  --och-status-5xx-bg: #3d1e22;
+  --och-record-active: #f87171;
+  --och-badge-mitm: #818cf8;
+  --och-badge-mitm-bg: #23284d;
+  --och-badge-tunnel: #94a3b8;
+  --och-badge-tunnel-bg: #252830;
+  --och-badge-ai: #a78bfa;
+  --och-badge-ai-bg: #2a1d42;
+  --och-diff-added-bg: #193827;
+  --och-diff-removed-bg: #3d1e22;
+  --och-syn-keyword: #a78bfa;
+  --och-syn-string: #4ade80;
+  --och-syn-number: #fbbf24;
+  --och-syn-key: #60a5fa;
+  --och-syn-comment: #5f6673;
+  --och-checker-a: #212328;
+  --och-checker-b: #282b33;
+  --och-waterfall-dns: #38bdf8;
+  --och-waterfall-tcp: #fbbf24;
+  --och-waterfall-tls: #a78bfa;
+  --och-waterfall-ttfb: #4ade80;
+  --och-waterfall-download: #5b9bff;
+  --och-shadow-popup: 0 8px 24px #00000066;
+  --och-shadow-dialog: 0 0 0 1px #ffffff14, 0 18px 48px #00000080;
+  --och-scrollbar-thumb: #3e434d;
+  --och-scrollbar-thumb-hover: #5f6673;
+  color-scheme: dark;
+}
+
+:root {
+  --och-font-sans:
+    "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --och-font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --och-fs-xs: 11px;
+  --och-fs-sm: 12px;
+  --och-fs-md: 13px;
+  --och-fs-lg: 15px;
+
+  --och-h-titlebar: 40px;
+  --och-h-row: 24px;
+  --och-h-control: 28px;
+  --och-h-tabbar: 36px;
+  --och-h-filterbar: 32px;
+  --och-h-statusbar: 24px;
+  --och-island-gap: 6px;
+  --och-island-radius: 10px;
+}
+
+:root[data-compact="true"] {
+  --och-h-titlebar: 34px;
+  --och-h-row: 22px;
+  --och-h-control: 24px;
+  --och-h-tabbar: 32px;
+  --och-h-filterbar: 28px;
+  --och-h-statusbar: 22px;
+  --och-island-gap: 4px;
+  --och-island-radius: 8px;
+}

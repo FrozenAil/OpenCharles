@@ -1,0 +1,7 @@
+{
+  "semi": true,
+  "singleQuote": false,
+  "tabWidth": 2,
+  "printWidth": 100,
+  "ignorePatterns": ["src/bindings.ts", "dist/**", "node_modules/**", "target/**"]
+}

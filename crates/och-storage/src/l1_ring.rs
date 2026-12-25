@@ -247,6 +247,18 @@ impl HotRingBuffer {
             {
                 continue;
             }
+            if query.only_mitm && !summary.mitm {
+                continue;
+            }
+            if query.only_ai
+                && !och_core::is_ai_endpoint_hint(
+                    &summary.host,
+                    &summary.path,
+                    summary.content_type.as_deref(),
+                )
+            {
+                continue;
+            }
             if let Some(ref needle) = filter_lower {
                 let in_host = host_lower.contains(needle.as_str());
                 let in_path = summary.path.to_ascii_lowercase().contains(needle.as_str());
