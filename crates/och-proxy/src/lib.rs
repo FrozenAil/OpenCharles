@@ -8,6 +8,7 @@ pub mod proto_tap;
 pub mod rule_interceptor;
 pub mod server;
 pub mod throttle_io;
+pub mod upstream_proxy;
 
 pub use ai_tap::AiResponseTap;
 pub use body::{BodySideTap, RecordingBody};
@@ -27,3 +28,6 @@ pub use proto_tap::{ChainedSideTap, ProtoBodyTap};
 pub use rule_interceptor::RuleBasedTrafficInterceptor;
 pub use server::{ProxyConfig, ProxyContext, ProxyExtensions, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER};
 pub use throttle_io::{ThrottleDir, ThrottledBody, ThrottledIo, sleep_half_rtt};
+pub use upstream_proxy::{
+    UpstreamProxyConfig, UpstreamProxyScheme, connect_via_upstream_proxy,
+};

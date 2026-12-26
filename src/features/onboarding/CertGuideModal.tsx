@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import type { CaTrustStatusDto, LanPairingStatusDto } from "../../bindings";
 import { isTauriRuntime } from "../../platform/blobUrl";
 import { copyText, ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { Dialog } from "../../ui/Dialog";
@@ -20,6 +20,7 @@ const ANDROID_NSC_XML = `<network-security-config>
 </network-security-config>`;
 
 export const CertGuideModal: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const hostStatus = useSessionStore((s) => s.hostStatus);
   const closeModal = useSessionStore((s) => s.closeModal);
@@ -84,16 +85,16 @@ export const CertGuideModal: React.FC = () => {
   return (
     <Dialog
       open={open}
-      title="Root CA Certificate & Mobile Pairing"
+      title={t.cert.title}
       width={680}
       onClose={closeModal}
       footer={
         <>
           <Button size="small" onClick={() => void exportPem()}>
-            Export .pem…
+            {t.cert.exportPem}
           </Button>
           <Button size="small" variant="primary" onClick={closeModal}>
-            Done
+            {t.common.done}
           </Button>
         </>
       }
@@ -101,8 +102,8 @@ export const CertGuideModal: React.FC = () => {
       <div className={styles.stack} data-testid="cert-guide-modal">
         <Tabs
           items={[
-            { id: "local", label: "Local Machine" },
-            { id: "mobile", label: "Mobile (iOS / Android)" },
+            { id: "local", label: t.cert.tabLocal },
+            { id: "mobile", label: t.cert.tabMobile },
           ]}
           activeId={tab}
           onSelect={setTab}
@@ -112,7 +113,7 @@ export const CertGuideModal: React.FC = () => {
           <div className={styles.stack}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Chip tone={info.trusted ? "ok" : "warn"}>
-                {info.trusted ? "Trusted in Keychain" : "Manual Trust Required"}
+                {info.trusted ? t.cert.trustedBadge : t.cert.manualTrustBadge}
               </Chip>
               <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
                 {info.note}
@@ -120,36 +121,44 @@ export const CertGuideModal: React.FC = () => {
             </div>
 
             <div className={styles.snippetBox}>
-              <span>Path: {info.certPath}</span>
+              <span>
+                {t.cert.pathLabel}: {info.certPath}
+              </span>
               <Button
                 size="small"
-                onClick={() => void copyText(info.certPath).then(() => showToast("Copied CA path"))}
+                onClick={() =>
+                  void copyText(info.certPath).then(() => showToast(t.toasts.copied("CA path")))
+                }
               >
-                Copy
+                {t.common.copy}
               </Button>
             </div>
 
             <div className={styles.snippetBox}>
-              <span>SHA-256: {info.sha256Fingerprint}</span>
+              <span>
+                {t.cert.fingerprintLabel}: {info.sha256Fingerprint}
+              </span>
             </div>
 
             <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-              macOS System Keychain Trust Command (run manually)
+              {t.cert.trustCmdTitle}
             </strong>
             <div className={styles.snippetBox}>
               <span>{info.installCommand}</span>
               <Button
                 size="small"
                 onClick={() =>
-                  void copyText(info.installCommand).then(() => showToast("Copied trust command"))
+                  void copyText(info.installCommand).then(() =>
+                    showToast(t.toasts.copied("trust command")),
+                  )
                 }
               >
-                Copy
+                {t.common.copy}
               </Button>
             </div>
 
             <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-              Zero-Side-Effect Child Process Capture
+              {t.cert.cliCaptureTitle}
             </strong>
             <div className={styles.snippetBox}>
               <span>och run -- npm run dev</span>
@@ -157,11 +166,11 @@ export const CertGuideModal: React.FC = () => {
                 size="small"
                 onClick={() =>
                   void copyText("och run -- npm run dev").then(() =>
-                    showToast("Copied och run command"),
+                    showToast(t.toasts.copied("och run")),
                   )
                 }
               >
-                Copy
+                {t.common.copy}
               </Button>
             </div>
           </div>
@@ -183,7 +192,8 @@ export const CertGuideModal: React.FC = () => {
                   data-testid="lan-access-toggle"
                 />
                 <span>
-                  <strong>Allow LAN Connections</strong> ({pairing?.listenAddr ?? "127.0.0.1:8888"})
+                  <strong>{t.cert.allowLanLabel}</strong> ({pairing?.listenAddr ?? "127.0.0.1:8888"}
+                  )
                 </span>
               </label>
               {(pairing?.lanIpv4s.length ?? 0) > 1 ? (
@@ -208,56 +218,58 @@ export const CertGuideModal: React.FC = () => {
               <div className={styles.stack}>
                 <div className={styles.snippetBox}>
                   <span data-testid="pair-url-text">
-                    Pair URL: <strong className="mono">{qrPairUrl}</strong>
+                    {t.cert.pairUrlLabel}: <strong className="mono">{qrPairUrl}</strong>
                   </span>
                   <Button
                     size="small"
                     onClick={() =>
-                      void copyText(qrPairUrl).then(() => showToast("Copied /pair URL"))
+                      void copyText(qrPairUrl).then(() => showToast(t.toasts.copied("/pair URL")))
                     }
                   >
-                    Copy
+                    {t.common.copy}
                   </Button>
                 </div>
                 <ol className={styles.stepList}>
                   <li>
-                    Connect your phone to the same Wi-Fi network and set manual HTTP proxy to{" "}
+                    {t.cert.step1Prefix}{" "}
                     <code className="mono">
                       {lanIp}:{proxyPort}
                     </code>
                     .
                   </li>
                   <li>
-                    Scan the QR code to open <code className="mono">{qrPairUrl}</code> — download{" "}
-                    <code className="mono">/ios.mobileconfig</code> (iOS profile) or{" "}
-                    <code className="mono">/ssl</code> (PEM certificate).
+                    {t.cert.step2Prefix} <code className="mono">{qrPairUrl}</code> {t.cert.step2Mid}{" "}
+                    <code className="mono">/ios.mobileconfig</code> {t.cert.step2Or}{" "}
+                    <code className="mono">/ssl</code>.
                   </li>
                   <li>
-                    <strong>iOS:</strong> Install the profile, then enable full trust under{" "}
-                    <em>Settings → General → About → Certificate Trust Settings</em>.
+                    <strong>{t.cert.step3Prefix}</strong> {t.cert.step3Body}
                   </li>
                 </ol>
                 {pairing ? (
                   <div style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-                    CA SHA-256: <span className="mono">{pairing.sha256Fingerprint}</span>
+                    {t.cert.fingerprintLabel}:{" "}
+                    <span className="mono">{pairing.sha256Fingerprint}</span>
                   </div>
                 ) : null}
               </div>
             </div>
 
             <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-              Android 7+ network_security_config.xml
+              {t.cert.androidTitle}
             </strong>
             <div className={styles.snippetBox}>
               <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>{ANDROID_NSC_XML}</pre>
               <Button
                 size="small"
                 onClick={() =>
-                  void copyText(ANDROID_NSC_XML).then(() => showToast("Copied Android XML"))
+                  void copyText(ANDROID_NSC_XML).then(() =>
+                    showToast(t.toasts.copied("Android XML")),
+                  )
                 }
                 data-testid="copy-android-nsc-btn"
               >
-                Copy
+                {t.common.copy}
               </Button>
             </div>
           </div>

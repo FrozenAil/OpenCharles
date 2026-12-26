@@ -262,4 +262,119 @@ test.describe("OpenCharles Phase 2B WebKit workbench smoke", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("exposes unobstructed toolbar drag regions, auto-detects zh-CN with live bilingual switching, and displays DryRun + Clash upstream proxy guide", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1400, height: 880 },
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+
+    const click = await createCalibratedClick(page);
+
+    await page.goto("http://127.0.0.1:1420/");
+    await expect(page.getByTestId("sequence-row").first()).toBeVisible();
+
+    // 1. Auto-detected Simplified Chinese locale from browser locale
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+    await expect(page.getByTestId("view-structure-btn")).toContainText("结构");
+    await expect(page.getByTestId("view-sequence-btn")).toContainText("时序");
+
+    // 2. Unobstructed toolbar drag regions & non-drag interactive controls
+    const dragCheck = await page.evaluate(() => {
+      const toolbar = document.querySelector('[data-testid="workbench-toolbar"]');
+      const brand = document.querySelector('[data-testid="toolbar-brand"]');
+      const spacer = document.querySelector('[data-testid="toolbar-drag-spacer"]');
+      const localeBtn = document.querySelector('[data-testid="locale-toggle-btn"]');
+      if (!toolbar || !brand || !spacer || !localeBtn) {
+        return { ok: false, reason: "missing toolbar elements" };
+      }
+      const brandRect = brand.getBoundingClientRect();
+      const spacerRect = spacer.getBoundingClientRect();
+      const brandHit = document.elementFromPoint(
+        brandRect.left + brandRect.width / 2,
+        brandRect.top + brandRect.height / 2,
+      );
+      const spacerHit = document.elementFromPoint(
+        spacerRect.left + spacerRect.width / 2,
+        spacerRect.top + spacerRect.height / 2,
+      );
+      const btnNoDragParent = localeBtn.closest('[data-tauri-drag-region="false"]');
+      return {
+        ok:
+          toolbar.hasAttribute("data-tauri-drag-region") &&
+          brand.getAttribute("data-tauri-drag-region") === "deep" &&
+          spacer.hasAttribute("data-tauri-drag-region") &&
+          brandRect.width > 20 &&
+          spacerRect.width >= 24 &&
+          spacerRect.height >= 24 &&
+          Boolean(brandHit && (brand === brandHit || brand.contains(brandHit))) &&
+          Boolean(spacerHit && (spacer === spacerHit || spacer.contains(spacerHit))) &&
+          Boolean(btnNoDragParent),
+        brandWidth: brandRect.width,
+        spacerWidth: spacerRect.width,
+        spacerHeight: spacerRect.height,
+        spacerHitTag: spacerHit?.tagName ?? null,
+      };
+    });
+    expect(dragCheck.ok, JSON.stringify(dragCheck)).toBe(true);
+
+    // 3. Live empty-state guide with DryRun explanation + Clash 127.0.0.1:7897 warning + one-click chaining
+    await page.evaluate(() => {
+      const harness = (
+        window as unknown as {
+          __OCH_TEST_HARNESS__: {
+            setDetectedSystemProxy: (url: string | null) => void;
+            clearFlows: () => void;
+          };
+        }
+      ).__OCH_TEST_HARNESS__;
+      harness.setDetectedSystemProxy("http://127.0.0.1:7897");
+      harness.clearFlows();
+    });
+    await click(page.getByTestId("sysproxy-chip"));
+    await expect(page.getByTestId("proxy-popover")).toBeVisible();
+    await expect(page.getByTestId("proxy-popover")).toContainText("DryRun 安全预览模式");
+    await expect(page.getByTestId("empty-capture-guide")).toBeVisible();
+    await expect(page.getByTestId("empty-capture-guide")).toContainText("127.0.0.1:8888");
+    await expect(page.getByTestId("empty-clash-warning")).toContainText("127.0.0.1:7897");
+    await expect(page.getByTestId("proxy-conflict-banner")).toContainText("127.0.0.1:7897");
+    await expect(page.getByTestId("empty-copy-curl-btn")).toBeVisible();
+    await expect(page.getByTestId("empty-copy-och-run-btn")).toBeVisible();
+
+    // One-click chain detected Clash proxy as upstream
+    await click(page.getByTestId("apply-detected-upstream-btn"));
+    await expect(page.getByTestId("empty-upstream-active")).toContainText("http://127.0.0.1:7897");
+    await expect(page.getByTestId("proxy-conflict-banner")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // 4. Instant live toggle zh-CN -> en-US with localStorage persistence (zero reload)
+    await click(page.getByTestId("locale-toggle-btn"));
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    await expect(page.getByTestId("view-structure-btn")).toContainText("Structure");
+    await expect(page.getByTestId("empty-capture-guide")).toContainText("No flows captured yet");
+    const savedLocale = await page.evaluate(() => localStorage.getItem("och.locale"));
+    expect(savedLocale).toBe("en-US");
+
+    // Reload honors persisted en-US even though browser context locale is zh-CN
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    await expect(page.getByTestId("view-structure-btn")).toContainText("Structure");
+
+    await context.close();
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

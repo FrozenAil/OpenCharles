@@ -10,9 +10,20 @@ import styles from "./viewers.module.css";
 export interface JsonTreeProps {
   jsonText: string;
   onCopied?: (msg: string) => void;
+  searchPlaceholder?: string;
+  collapseAllLabel?: string;
+  formatNodesCount?: (count: number) => string;
+  formatInvalidError?: (err: string) => string;
 }
 
-export const JsonTree: React.FC<JsonTreeProps> = ({ jsonText, onCopied }) => {
+export const JsonTree: React.FC<JsonTreeProps> = ({
+  jsonText,
+  onCopied,
+  searchPlaceholder,
+  collapseAllLabel,
+  formatNodesCount,
+  formatInvalidError,
+}) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string[]>(["$"]);
   const [search, setSearch] = useState("");
@@ -53,7 +64,9 @@ export const JsonTree: React.FC<JsonTreeProps> = ({ jsonText, onCopied }) => {
   if (error) {
     return (
       <div className={styles.jsonTreeRoot} style={{ padding: 12 }}>
-        <span className={styles.jsonMeta}>Invalid JSON for tree view: {error}</span>
+        <span className={styles.jsonMeta}>
+          {formatInvalidError ? formatInvalidError(error) : `Invalid JSON for tree view: ${error}`}
+        </span>
       </div>
     );
   }
@@ -63,19 +76,19 @@ export const JsonTree: React.FC<JsonTreeProps> = ({ jsonText, onCopied }) => {
       <div className={styles.jsonTreeToolbar}>
         <Input
           compact
-          placeholder="Search keys or values…"
+          placeholder={searchPlaceholder ?? "Search keys or values…"}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           style={{ flex: 1 }}
         />
         <Button size="small" onClick={() => setExpanded(["$"])}>
-          Collapse All
+          {collapseAllLabel ?? "Collapse All"}
         </Button>
         <span
           className="tabular"
           style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}
         >
-          {nodes.length} nodes
+          {formatNodesCount ? formatNodesCount(nodes.length) : `${nodes.length} nodes`}
         </span>
       </div>
       <div ref={scrollRef} className={styles.jsonTreeScroll}>

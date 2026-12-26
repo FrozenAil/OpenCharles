@@ -204,6 +204,10 @@ export const ipc = {
     isTauriRuntime()
       ? unwrap(commands.systemProxySet(enabled))
       : sharedMockHost.setSystemProxy(enabled),
+  upstreamProxySet: async (url: string | null): Promise<HostStatusDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.upstreamProxySet(url))
+      : sharedMockHost.setUpstreamProxy(url),
   caTrustStatus: async (): Promise<CaTrustStatusDto> =>
     isTauriRuntime() ? unwrap(commands.caTrustStatus()) : sharedMockHost.getCaTrustStatus(),
   caInstallSystemTrust: async (): Promise<CaTrustStatusDto> =>

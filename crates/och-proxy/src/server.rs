@@ -39,6 +39,9 @@ use crate::interceptor::{
 use crate::pairing::{build_ios_mobileconfig, build_pairing_html};
 use crate::proto_tap::{ChainedSideTap, ProtoBodyTap};
 use crate::throttle_io::{ThrottleDir, ThrottledBody, ThrottledIo, sleep_half_rtt};
+use crate::upstream_proxy::{
+    UpstreamProxyConfig, UpstreamProxyScheme, connect_proxy_tcp, connect_via_upstream_proxy,
+};
 
 pub const REPLAY_NONCE_HEADER: &str = "x-och-replay-nonce";
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,6 +54,7 @@ pub struct ProxyConfig {
     pub listen_addr: SocketAddr,
     pub strip_alt_svc: bool,
     pub idle_timeout: Duration,
+    pub upstream_proxy: Option<UpstreamProxyConfig>,
 }
 
 impl Default for ProxyConfig {
@@ -59,6 +63,7 @@ impl Default for ProxyConfig {
             listen_addr: SocketAddr::from(([127, 0, 0, 1], 8888)),
             strip_alt_svc: true,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            upstream_proxy: None,
         }
     }
 }
@@ -69,6 +74,7 @@ pub struct ProxyExtensions {
     pub process_resolver: Option<Arc<ProcessResolver>>,
     pub proto_service: Option<Arc<ProtoService>>,
     pub frame_store: Option<Arc<StreamFrameStore>>,
+    pub upstream_proxy_handle: Option<Arc<parking_lot::RwLock<Option<UpstreamProxyConfig>>>>,
 }
 
 const HTTP_CLIENT_SHARDS: usize = 8;
@@ -89,6 +95,7 @@ pub struct ProxyContext {
     pub process_resolver: Option<Arc<ProcessResolver>>,
     pub proto_service: Option<Arc<ProtoService>>,
     pub frame_store: Option<Arc<StreamFrameStore>>,
+    pub upstream_proxy: Arc<parking_lot::RwLock<Option<UpstreamProxyConfig>>>,
 }
 
 /// Running handle for an async loopback/LAN proxy server.
@@ -180,6 +187,10 @@ impl ProxyServer {
         }));
         let http_client = http_clients[0].clone();
 
+        let upstream_proxy = ext
+            .upstream_proxy_handle
+            .unwrap_or_else(|| Arc::new(parking_lot::RwLock::new(config.upstream_proxy)));
+
         let ctx = ProxyContext {
             downstream_tls: DownstreamTlsAcceptor::new(Arc::clone(&ca)),
             ca,
@@ -194,6 +205,7 @@ impl ProxyServer {
             process_resolver: ext.process_resolver,
             proto_service: ext.proto_service,
             frame_store: ext.frame_store,
+            upstream_proxy,
         };
 
         let next_shard = AtomicUsize::new(0);
@@ -610,20 +622,24 @@ async fn forward_plain_http(
         .await;
     }
 
-    let upstream_res = match ctx.http_clients[conn_shard].request(proxy_req).await {
-        Ok(res) => res,
-        Err(err) => {
-            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let _ = ctx
-                .storage
-                .record_flow_event_fast(FlowLifecycleEvent::Failed {
-                    id: flow_id,
-                    error: err.to_string(),
-                    duration_ms,
-                });
-            return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
-        }
-    };
+    let target_host = flow_ctx.meta.host.clone();
+    let target_port = flow_ctx.meta.port;
+    let upstream_res =
+        match send_plain_http_request(proxy_req, &target_host, target_port, conn_shard, &ctx).await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let _ = ctx
+                    .storage
+                    .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                        id: flow_id,
+                        error: err.clone(),
+                        duration_ms,
+                    });
+                return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
+            }
+        };
 
     finalize_proxied_response(
         upstream_res,
@@ -756,7 +772,7 @@ async fn run_passthrough_tunnel(
             is_tunnel: true,
         });
 
-    let upstream_tcp = match connect_tcp(&target_host, target_port).await {
+    let upstream_tcp = match connect_target_tcp(&target_host, target_port, &ctx).await {
         Ok(s) => s,
         Err(err) => {
             let _ = ctx
@@ -823,8 +839,15 @@ async fn connect_upstream_sender(
     port: u16,
     offered_alpn: &[Vec<u8>],
     throttle: Option<Arc<CompiledThrottleHandle>>,
+    upstream_proxy: Option<UpstreamProxyConfig>,
 ) -> Result<(UpstreamSender, Option<Vec<u8>>), OchError> {
-    let tcp = connect_tcp(connect_host, port).await?;
+    let tcp = if let Some(proxy) =
+        upstream_proxy.filter(|_| !UpstreamProxyConfig::should_bypass_target(connect_host))
+    {
+        connect_via_upstream_proxy(&proxy, connect_host, port).await?
+    } else {
+        connect_tcp(connect_host, port).await?
+    };
     let conn = if let Some(handle) = throttle {
         upstream_tls
             .connect_io(
@@ -898,6 +921,7 @@ async fn run_mitm_tunnel(
         .or_else(|| ctx.interceptor.resolve_throttle(&target_host, target_port));
 
     // Pre-warm leaf cert and connect upstream TLS concurrently.
+    let upstream_proxy = ctx.upstream_proxy.read().clone();
     let (cert_res, upstream_res) = tokio::join!(
         ctx.downstream_tls.prepare_host(&cert_host),
         connect_upstream_sender(
@@ -907,6 +931,7 @@ async fn run_mitm_tunnel(
             target_port,
             &offered_alpn,
             throttle.clone(),
+            upstream_proxy,
         )
     );
     cert_res?;
@@ -1243,6 +1268,7 @@ async fn forward_mitm_request(
             }
         }
         if guard.is_none() {
+            let upstream_proxy = ctx.upstream_proxy.read().clone();
             match connect_upstream_sender(
                 &ctx.upstream_tls,
                 target_host,
@@ -1250,6 +1276,7 @@ async fn forward_mitm_request(
                 target_port,
                 offered_alpn,
                 throttle.clone(),
+                upstream_proxy,
             )
             .await
             {
@@ -1366,7 +1393,17 @@ async fn forward_map_remote(
             *proxy_req.uri_mut() = pq;
         }
         let offered = vec![b"http/1.1".to_vec()];
-        match connect_upstream_sender(&ctx.upstream_tls, &host, &host, port, &offered, None).await {
+        let upstream_proxy = ctx.upstream_proxy.read().clone();
+        match connect_upstream_sender(
+            &ctx.upstream_tls,
+            &host,
+            &host,
+            port,
+            &offered,
+            None,
+            upstream_proxy,
+        )
+        .await {
             Ok((mut sender, negotiated)) => {
                 if negotiated.as_deref() == Some(b"h2") {
                     *proxy_req.uri_mut() = target_uri;
@@ -1393,10 +1430,7 @@ async fn forward_map_remote(
             Err(e) => return simple_response(StatusCode::BAD_GATEWAY, &format!("invalid Map Remote URI: {e}")),
         };
         *proxy_req.uri_mut() = target_uri;
-        ctx.http_clients[conn_shard]
-            .request(proxy_req)
-            .await
-            .map_err(|e| e.to_string())
+        send_plain_http_request(proxy_req, &host, port, conn_shard, ctx).await
     };
 
     let res = match upstream_res {
@@ -1757,7 +1791,7 @@ async fn forward_websocket_plain_http(
     throttle: Option<Arc<CompiledThrottleHandle>>,
     ctx: &ProxyContext,
 ) -> ProxyResponse {
-    let tcp = match connect_tcp(&flow_ctx.meta.host, flow_ctx.meta.port).await {
+    let tcp = match connect_target_tcp(&flow_ctx.meta.host, flow_ctx.meta.port, ctx).await {
         Ok(s) => s,
         Err(err) => {
             let _ = ctx
@@ -2111,31 +2145,116 @@ fn record_replay_nonce(
 }
 
 async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, OchError> {
-    let trimmed = host
-        .trim()
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host.trim());
+    connect_proxy_tcp(host, port).await
+}
 
-    // Try IPv4 loopback first for "localhost" to avoid macOS IPv6 [::1] connect-refused latency.
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        let v4 = SocketAddr::from(([127, 0, 0, 1], port));
-        if let Ok(stream) = TcpStream::connect(v4).await {
-            let _ = stream.set_nodelay(true);
-            return Ok(stream);
+async fn connect_target_tcp(
+    host: &str,
+    port: u16,
+    ctx: &ProxyContext,
+) -> Result<TcpStream, OchError> {
+    let upstream_opt = ctx.upstream_proxy.read().clone();
+    if let Some(proxy) = upstream_opt
+        && !UpstreamProxyConfig::should_bypass_target(host)
+    {
+        return connect_via_upstream_proxy(&proxy, host, port).await;
+    }
+    connect_tcp(host, port).await
+}
+
+async fn send_plain_http_request(
+    mut proxy_req: ProxyRequest,
+    host: &str,
+    port: u16,
+    conn_shard: usize,
+    ctx: &ProxyContext,
+) -> Result<Response<Incoming>, String> {
+    let upstream_opt = ctx.upstream_proxy.read().clone();
+    let Some(proxy) = upstream_opt.filter(|_| !UpstreamProxyConfig::should_bypass_target(host))
+    else {
+        return ctx.http_clients[conn_shard]
+            .request(proxy_req)
+            .await
+            .map_err(|e| e.to_string());
+    };
+    let authority = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else if port == 80 {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    match proxy.scheme {
+        UpstreamProxyScheme::Http => {
+            let tcp = connect_proxy_tcp(&proxy.host, proxy.port)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(auth_val) = proxy.basic_proxy_auth_header()
+                && let Ok(hv) = HeaderValue::from_str(&auth_val)
+            {
+                proxy_req
+                    .headers_mut()
+                    .insert(HeaderName::from_static("proxy-authorization"), hv);
+            }
+            if proxy_req.uri().scheme().is_none() {
+                let pq = proxy_req
+                    .uri()
+                    .path_and_query()
+                    .map(|p| p.as_str())
+                    .unwrap_or("/");
+                if let Ok(abs_uri) = format!("http://{authority}{pq}").parse::<Uri>() {
+                    *proxy_req.uri_mut() = abs_uri;
+                }
+            }
+            let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+                .preserve_header_case(true)
+                .handshake(TokioIo::new(tcp))
+                .await
+                .map_err(|e| format!("upstream HTTP proxy handshake failed: {e}"))?;
+            tokio::spawn(async move {
+                if let Err(err) = conn.await {
+                    tracing::debug!(error = %err, "upstream HTTP proxy connection ended");
+                }
+            });
+            sender
+                .send_request(proxy_req)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        UpstreamProxyScheme::Socks5 => {
+            let tcp = connect_via_upstream_proxy(&proxy, host, port)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !proxy_req.headers().contains_key(HOST)
+                && let Ok(hv) = HeaderValue::from_str(&authority)
+            {
+                proxy_req.headers_mut().insert(HOST, hv);
+            }
+            let pq = proxy_req
+                .uri()
+                .path_and_query()
+                .map(|p| p.as_str())
+                .unwrap_or("/")
+                .to_string();
+            if let Ok(origin_uri) = pq.parse::<Uri>() {
+                *proxy_req.uri_mut() = origin_uri;
+            }
+            let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+                .preserve_header_case(true)
+                .handshake(TokioIo::new(tcp))
+                .await
+                .map_err(|e| format!("upstream SOCKS5 HTTP handshake failed: {e}"))?;
+            tokio::spawn(async move {
+                if let Err(err) = conn.await {
+                    tracing::debug!(error = %err, "upstream SOCKS5 HTTP connection ended");
+                }
+            });
+            sender
+                .send_request(proxy_req)
+                .await
+                .map_err(|e| e.to_string())
         }
     }
-
-    let addr = if trimmed.contains(':') {
-        format!("[{trimmed}]:{port}")
-    } else {
-        format!("{trimmed}:{port}")
-    };
-    let stream = TcpStream::connect(&addr)
-        .await
-        .map_err(|e| OchError::proxy(format!("TCP connect to {addr} failed: {e}")))?;
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
 }
 
 fn resolve_plain_target(

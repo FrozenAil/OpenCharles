@@ -2,7 +2,7 @@ import clsx from "clsx";
 import React, { useEffect, useMemo, useState } from "react";
 import type { HeaderPairDto, PendingBreakpointDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { CodeViewer } from "../../ui/CodeViewer";
@@ -39,6 +39,7 @@ function buildDraft(hit: PendingBreakpointDto): DraftState {
 }
 
 export const BreakpointsDrawer: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const pending = useSessionStore((s) => s.pendingBreakpoints);
   const ruleSet = useSessionStore((s) => s.ruleSet);
@@ -144,13 +145,13 @@ export const BreakpointsDrawer: React.FC = () => {
 
   const bodyModeNotice = (hit: PendingBreakpointDto): string | null => {
     if (hit.bodyMode.mode === "streamingHeadersOnly") {
-      return "StreamingHeadersOnly — SSE/gRPC/WebSocket stream detected. Body is read-only to prevent deadlocks; edit headers/status or Abort.";
+      return t.breakpoints.streamingNotice;
     }
     if (hit.bodyMode.mode === "oversizeHeadersOnly") {
-      return `OversizeHeadersOnly — declared body (${hit.bodyMode.declared_bytes.toLocaleString()} B) exceeds 2 MiB editable cap. Headers remain editable.`;
+      return t.breakpoints.oversizeNotice(hit.bodyMode.declared_bytes.toLocaleString());
     }
     if (hit.bodyMode.mode === "prefixReadOnlyHeadersEditable") {
-      return `PrefixReadOnlyHeadersEditable — showing ${hit.bodyMode.prefix_bytes.toLocaleString()} B prefix (read-only). Headers remain editable.`;
+      return t.breakpoints.prefixNotice(hit.bodyMode.prefix_bytes.toLocaleString());
     }
     return null;
   };
@@ -158,18 +159,18 @@ export const BreakpointsDrawer: React.FC = () => {
   return (
     <Drawer
       open={open}
-      title={`Breakpoints Queue (${pending.length} pending)`}
+      title={t.breakpoints.title(pending.length)}
       width={860}
       onClose={closeModal}
       footer={
         <>
           <div className={styles.footerGroup} style={{ marginRight: "auto" }}>
             <Button size="small" onClick={() => openRulesDrawer("breakpoints")}>
-              Configure Rules…
+              {t.breakpoints.configureRules}
             </Button>
             {overflowBypassed > 0 || timedOutCount > 0 ? (
               <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-                Overflow: {overflowBypassed} · Timed out: {timedOutCount}
+                {t.breakpoints.stats(overflowBypassed, timedOutCount)}
               </span>
             ) : null}
           </div>
@@ -179,14 +180,14 @@ export const BreakpointsDrawer: React.FC = () => {
             onClick={() => void handleAbortAll()}
             data-testid="bp-abort-all-btn"
           >
-            Abort All
+            {t.breakpoints.abortAll}
           </Button>
           <Button
             size="small"
             disabled={pending.length === 0}
             onClick={() => void handleExecuteAll()}
           >
-            Execute All
+            {t.breakpoints.executeAll}
           </Button>
           <Button
             size="small"
@@ -195,7 +196,7 @@ export const BreakpointsDrawer: React.FC = () => {
             onClick={() => void handleAbort()}
             data-testid="bp-abort-btn"
           >
-            Abort
+            {t.breakpoints.abort}
           </Button>
           <Button
             size="small"
@@ -204,19 +205,19 @@ export const BreakpointsDrawer: React.FC = () => {
             onClick={() => void handleExecute()}
             data-testid="bp-execute-btn"
           >
-            Execute
+            {t.breakpoints.execute}
           </Button>
         </>
       }
     >
       {pending.length === 0 || !activeHit || !draft ? (
         <div className={styles.emptyState} data-testid="bp-empty-state">
-          <span>No paused flows waiting in the breakpoint queue.</span>
+          <span>{t.breakpoints.emptyTitle}</span>
           <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-faint)" }}>
-            Timeout policy: 30 s {defaultTimeoutAction === "abort" ? "Abort" : "AutoContinue"}
+            {t.breakpoints.timeoutPolicy(defaultTimeoutAction)}
           </span>
           <Button size="small" onClick={() => openRulesDrawer("breakpoints")}>
-            Manage Breakpoint Rules
+            {t.breakpoints.manageRules}
           </Button>
         </div>
       ) : (
@@ -255,12 +256,11 @@ export const BreakpointsDrawer: React.FC = () => {
           <div className={styles.editorPane}>
             <div className={styles.bannerRow}>
               <Chip tone="warn">
-                {activeHit.phase === "request" ? "Request Paused" : "Response Paused"}
+                {activeHit.phase === "request" ? t.breakpoints.reqPaused : t.breakpoints.resPaused}
               </Chip>
               <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-                Rule: <strong>{activeHit.ruleName}</strong> · Auto-
-                {defaultTimeoutAction === "abort" ? "Abort" : "Continue"} in{" "}
-                <strong className="tabular mono">{remainingLabel(activeHit).secs}s</strong>
+                {t.breakpoints.ruleLabel(activeHit.ruleName)} ·{" "}
+                {t.breakpoints.autoActionIn(defaultTimeoutAction, remainingLabel(activeHit).secs)}
               </span>
               {activeHit.bodyMode.mode !== "fullEditable" ? (
                 <Chip tone="neutral" data-testid="bp-streaming-badge">
@@ -277,16 +277,14 @@ export const BreakpointsDrawer: React.FC = () => {
 
             {hasRedactedPlaceholder ? (
               <div className={styles.notice} data-testid="bp-redacted-notice">
-                Headers containing <code className="mono">[REDACTED:</code> placeholders are
-                protected — original unredacted values are kept automatically unless replaced with a
-                real value.
+                {t.breakpoints.redactedNotice}
               </div>
             ) : null}
 
             {activeHit.phase === "request" ? (
               <div className={styles.fieldGrid}>
                 <label className={styles.field}>
-                  <span>Method</span>
+                  <span>{t.breakpoints.method}</span>
                   <Input
                     compact
                     value={draft.method}
@@ -294,7 +292,7 @@ export const BreakpointsDrawer: React.FC = () => {
                   />
                 </label>
                 <label className={styles.field}>
-                  <span>Host</span>
+                  <span>{t.breakpoints.host}</span>
                   <Input
                     compact
                     value={draft.host}
@@ -302,7 +300,7 @@ export const BreakpointsDrawer: React.FC = () => {
                   />
                 </label>
                 <label className={styles.field}>
-                  <span>Port</span>
+                  <span>{t.breakpoints.port}</span>
                   <Input
                     compact
                     value={draft.port}
@@ -310,7 +308,7 @@ export const BreakpointsDrawer: React.FC = () => {
                   />
                 </label>
                 <label className={styles.field} style={{ gridColumn: "span 2" }}>
-                  <span>Path</span>
+                  <span>{t.breakpoints.path}</span>
                   <Input
                     compact
                     value={draft.path}
@@ -318,7 +316,7 @@ export const BreakpointsDrawer: React.FC = () => {
                   />
                 </label>
                 <label className={styles.field}>
-                  <span>Query</span>
+                  <span>{t.breakpoints.query}</span>
                   <Input
                     compact
                     value={draft.query}
@@ -329,7 +327,7 @@ export const BreakpointsDrawer: React.FC = () => {
             ) : (
               <div className={styles.fieldGrid}>
                 <label className={styles.field}>
-                  <span>HTTP Status</span>
+                  <span>{t.breakpoints.httpStatus}</span>
                   <Input
                     compact
                     value={draft.status}
@@ -341,7 +339,7 @@ export const BreakpointsDrawer: React.FC = () => {
 
             <div className={styles.headersBox}>
               <div className={styles.hitTop}>
-                <span>Headers ({draft.headers.length})</span>
+                <span>{t.breakpoints.headers(draft.headers.length)}</span>
                 <Button
                   size="small"
                   onClick={() =>
@@ -351,7 +349,7 @@ export const BreakpointsDrawer: React.FC = () => {
                     })
                   }
                 >
-                  + Add Header
+                  {t.breakpoints.addHeader}
                 </Button>
               </div>
               {draft.headers.map((h, idx) => (
@@ -386,7 +384,7 @@ export const BreakpointsDrawer: React.FC = () => {
                       })
                     }
                   >
-                    Remove
+                    {t.common.remove}
                   </Button>
                 </div>
               ))}

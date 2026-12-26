@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import type { ComposeDraftDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
 import { formatJsonAsync } from "../../platform/payloadClient";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { CodeViewer } from "../../ui/CodeViewer";
 import { Drawer } from "../../ui/Drawer";
@@ -17,6 +17,7 @@ const EMPTY_DRAFT: ComposeDraftDto = {
 };
 
 export const ComposeDrawer: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const sourceFlowId = useSessionStore((s) => s.composeSourceFlowId);
   const initialCurl = useSessionStore((s) => s.composeInitialCurl);
@@ -102,16 +103,16 @@ export const ComposeDrawer: React.FC = () => {
   return (
     <Drawer
       open={open}
-      title="Compose Request"
+      title={t.compose.title}
       width={680}
       onClose={closeModal}
       footer={
         <>
           <Button size="small" onClick={() => void handlePasteCurlClick()}>
-            Paste cURL
+            {t.compose.pasteCurl}
           </Button>
           <Button size="small" onClick={closeModal}>
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button
             size="small"
@@ -119,7 +120,7 @@ export const ComposeDrawer: React.FC = () => {
             disabled={sending}
             onClick={() => void sendRequest()}
           >
-            {sending ? "Sending…" : "Send (⌘↵)"}
+            {sending ? t.compose.sending : t.compose.sendBtn}
           </Button>
         </>
       }
@@ -147,7 +148,7 @@ export const ComposeDrawer: React.FC = () => {
                 void importCurl(pasted);
               }
             }}
-            placeholder="https://... or paste curl command"
+            placeholder={t.compose.urlPlaceholder}
             style={{ flex: 1 }}
             data-testid="compose-url-input"
           />
@@ -155,7 +156,7 @@ export const ComposeDrawer: React.FC = () => {
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-            Headers
+            {t.compose.headersTitle}
           </strong>
           <Button
             size="small"
@@ -166,7 +167,7 @@ export const ComposeDrawer: React.FC = () => {
               }))
             }
           >
-            + Header
+            {t.compose.addHeader}
           </Button>
         </div>
 
@@ -187,7 +188,7 @@ export const ComposeDrawer: React.FC = () => {
               />
               <Input
                 compact
-                placeholder="Header Name"
+                placeholder={t.compose.headerNamePlaceholder}
                 value={h.name}
                 onChange={(e) =>
                   setDraft((d) => ({
@@ -200,7 +201,7 @@ export const ComposeDrawer: React.FC = () => {
               />
               <Input
                 compact
-                placeholder="Value"
+                placeholder={t.compose.valuePlaceholder}
                 value={h.value}
                 onChange={(e) =>
                   setDraft((d) => ({
@@ -226,10 +227,10 @@ export const ComposeDrawer: React.FC = () => {
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-            Request Body
+            {t.compose.bodyTitle}
           </strong>
           <Button size="small" onClick={() => void formatBodyJson()}>
-            Format JSON
+            {t.compose.formatJson}
           </Button>
         </div>
 

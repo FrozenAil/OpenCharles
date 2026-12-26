@@ -16,6 +16,8 @@ use och_capture::{
     DryRunSystemProxy, MacOsSystemProxy, StdCommandRunner, SystemProxyController,
     SystemProxySnapshot, WatchdogGuard, WatchdogMode, spawn_watchdog,
 };
+#[cfg(target_os = "macos")]
+use och_capture::detect_macos_external_proxy;
 use och_cert::CertificateAuthority;
 use och_core::{
     BodyPart, FlowDetail, FlowId, FlowLifecycleEvent, FlowMeta, FlowState, FlowSummary, HeaderPair,
@@ -815,6 +817,8 @@ pub struct DesktopProxyCaptureManager {
     watchdog: Option<WatchdogGuard>,
     last_note: String,
     recovered_on_startup: bool,
+    probe_os_proxy: bool,
+    cached_external_proxy: Option<(std::time::Instant, Option<String>)>,
 }
 
 impl DesktopProxyCaptureManager {
@@ -858,7 +862,36 @@ impl DesktopProxyCaptureManager {
             watchdog: None,
             last_note,
             recovered_on_startup,
+            probe_os_proxy: cfg!(target_os = "macos"),
+            cached_external_proxy: None,
         }
+    }
+
+    pub fn with_os_probe(mut self, enabled: bool) -> Self {
+        self.probe_os_proxy = enabled;
+        self.cached_external_proxy = None;
+        self
+    }
+
+    /// Read-only cached check (3s TTL) for an external OS system proxy (e.g. Clash on 127.0.0.1:7897).
+    pub fn detected_external_proxy(&mut self, listen_addr: SocketAddr) -> Option<String> {
+        if !self.probe_os_proxy {
+            return None;
+        }
+        if let Some((ts, ref cached)) = self.cached_external_proxy
+            && ts.elapsed() < Duration::from_secs(3)
+        {
+            return cached.clone();
+        }
+        #[cfg(target_os = "macos")]
+        let detected = detect_macos_external_proxy(&StdCommandRunner, Some(listen_addr));
+        #[cfg(not(target_os = "macos"))]
+        let detected = {
+            let _ = listen_addr;
+            None
+        };
+        self.cached_external_proxy = Some((std::time::Instant::now(), detected.clone()));
+        detected
     }
 
     pub fn recovered_on_startup(&self) -> bool {

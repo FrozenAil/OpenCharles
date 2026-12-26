@@ -11,6 +11,13 @@ import type {
   ViewportQueryDto,
 } from "../bindings";
 import { setContextKey } from "./context";
+import {
+  applyLocaleToDom,
+  detectInitialLocale,
+  getMessages,
+  type LocaleId,
+  type Messages,
+} from "./i18n";
 import { ipc, isTauriRuntimeSafe, subscribeViewportRaw, listenOchEvents } from "./sessionBootstrap";
 import { getKeymapPreset, setKeymapPreset, type KeymapPresetId } from "./keymap";
 import { OchvDecoderSession, type DecodedViewportFrame, type FlowRow } from "./ochvDecoder";
@@ -47,6 +54,7 @@ export type ModalId =
 
 export interface SessionStoreState {
   initialized: boolean;
+  locale: LocaleId;
   theme: ThemeMode;
   compact: boolean;
   keymapPreset: KeymapPresetId;
@@ -83,6 +91,8 @@ export interface SessionStoreState {
   snapshot: DecodedViewportFrame;
 
   bootstrap: () => Promise<void>;
+  setLocale: (locale: LocaleId) => void;
+  toggleLocale: () => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setCompact: (compact: boolean) => void;
@@ -113,6 +123,7 @@ export interface SessionStoreState {
   toggleRecording: () => Promise<void>;
   clearSession: () => Promise<void>;
   toggleSystemProxy: () => Promise<void>;
+  setUpstreamProxy: (url: string | null) => Promise<boolean>;
   toggleMcp: (enabled: boolean) => Promise<void>;
 }
 
@@ -149,9 +160,13 @@ let eventsUnsub: (() => void) | null = null;
 let toastTimer: number | null = null;
 let bpPollTimer: number | null = null;
 
+const initialLocale = detectInitialLocale();
+applyLocaleToDom(initialLocale);
+
 export const useSessionStore = create<SessionStoreState>()(
   immer((set, get) => ({
     initialized: false,
+    locale: initialLocale,
     theme: loadInitialTheme(),
     compact: loadInitialCompact(),
     keymapPreset: getKeymapPreset(),
@@ -193,6 +208,7 @@ export const useSessionStore = create<SessionStoreState>()(
       if (get().initialized) {
         return;
       }
+      applyLocaleToDom(get().locale);
       set((s) => {
         s.initialized = true;
       });
@@ -240,7 +256,7 @@ export const useSessionStore = create<SessionStoreState>()(
             s.watchdogBannerVisible = true;
           });
         } else if (ev.type === "sslPinningBypassed") {
-          get().showToast(`SSL Pinning auto-bypassed for ${ev.host}`);
+          get().showToast(getMessages(get().locale).toasts.sslPinningBypassed(ev.host));
           void get().refreshHostMetadata();
         } else if (ev.type === "rulesChanged") {
           void get().refreshHostMetadata();
@@ -262,6 +278,21 @@ export const useSessionStore = create<SessionStoreState>()(
       }, 1500);
 
       await get().refreshHostMetadata();
+    },
+
+    setLocale: (locale) => {
+      applyLocaleToDom(locale);
+      set((s) => {
+        s.locale = locale;
+      });
+    },
+
+    toggleLocale: () => {
+      const next: LocaleId = get().locale === "zh-CN" ? "en-US" : "zh-CN";
+      get().setLocale(next);
+      get().showToast(
+        getMessages(next).toasts.localeSwitched(next === "zh-CN" ? "简体中文" : "English"),
+      );
     },
 
     setTheme: (theme) => {
@@ -292,7 +323,11 @@ export const useSessionStore = create<SessionStoreState>()(
       set((s) => {
         s.keymapPreset = preset;
       });
-      get().showToast(`Keymap switched to ${preset === "charles" ? "Charles" : "Proxyman"}`);
+      get().showToast(
+        getMessages(get().locale).toasts.keymapSwitched(
+          preset === "charles" ? "Charles" : "Proxyman",
+        ),
+      );
     },
 
     setViewMode: (mode) => {
@@ -463,7 +498,8 @@ export const useSessionStore = create<SessionStoreState>()(
         ? existing.filter((h) => h.toLowerCase() !== target)
         : [...existing, host.trim()];
       await get().updateViewportQuery({ focusHosts: nextFocus, offset: 0 });
-      get().showToast(has ? `Removed Focus: ${host}` : `Focused Host: ${host}`);
+      const toasts = getMessages(get().locale).toasts;
+      get().showToast(has ? toasts.focusRemoved(host) : toasts.focusAdded(host));
     },
 
     runFtsSearch: async (query) => {
@@ -477,7 +513,7 @@ export const useSessionStore = create<SessionStoreState>()(
         s.ftsActive = true;
         s.ftsMatchIds = ids;
       });
-      get().showToast(`FTS5 matched ${ids.length} flow(s)`);
+      get().showToast(getMessages(get().locale).toasts.ftsMatched(ids.length));
     },
 
     clearFtsSearch: () => {
@@ -524,7 +560,8 @@ export const useSessionStore = create<SessionStoreState>()(
       const next = !(get().hostStatus?.recording ?? true);
       await ipc.recordingSet(next);
       await get().refreshHostMetadata();
-      get().showToast(next ? "Recording resumed" : "Recording paused (traffic still forwarded)");
+      const toasts = getMessages(get().locale).toasts;
+      get().showToast(next ? toasts.recordingOn : toasts.recordingOff);
     },
 
     clearSession: async () => {
@@ -539,7 +576,7 @@ export const useSessionStore = create<SessionStoreState>()(
         s.missedLiveCount = 0;
       });
       await get().refreshHostMetadata();
-      get().showToast("Session cleared");
+      get().showToast(getMessages(get().locale).toasts.sessionCleared);
     },
 
     toggleSystemProxy: async () => {
@@ -547,15 +584,43 @@ export const useSessionStore = create<SessionStoreState>()(
       const st = await ipc.systemProxySet(next);
       await get().refreshHostMetadata();
       const modeTag = st.mode === "live" ? "Live" : "DryRun";
+      const toasts = getMessages(get().locale).toasts;
       get().showToast(
-        next ? `System Proxy ON [${modeTag}] (${st.proxyAddr})` : `System Proxy OFF [${modeTag}]`,
+        next ? toasts.sysProxyOn(modeTag, st.proxyAddr) : toasts.sysProxyOff(modeTag),
       );
+    },
+
+    setUpstreamProxy: async (url) => {
+      const toasts = getMessages(get().locale).toasts;
+      try {
+        const cleaned = url && url.trim() ? url.trim() : null;
+        const status = await ipc.upstreamProxySet(cleaned);
+        set((s) => {
+          s.hostStatus = status;
+        });
+        if (status.upstreamProxyUrl) {
+          get().showToast(toasts.upstreamSaved(status.upstreamProxyUrl));
+        } else {
+          get().showToast(toasts.upstreamCleared);
+        }
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        get().showToast(toasts.upstreamError(msg));
+        return false;
+      }
     },
 
     toggleMcp: async (enabled) => {
       await ipc.mcpSetEnabled(enabled);
       await get().refreshHostMetadata();
-      get().showToast(enabled ? "MCP HTTP server enabled" : "MCP HTTP server stopped");
+      const toasts = getMessages(get().locale).toasts;
+      get().showToast(enabled ? toasts.mcpOn : toasts.mcpOff);
     },
   })),
 );
+
+export function useI18n(): { locale: LocaleId; t: Messages } {
+  const locale = useSessionStore((s) => s.locale);
+  return { locale, t: getMessages(locale) };
+}

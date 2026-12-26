@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Chip } from "../../ui/Chip";
 import { IconClose, IconSearch, IconSparkle, IconStar } from "../../ui/icons";
 import { Input } from "../../ui/Input";
 import styles from "./navigator.module.css";
 
 export const FilterBar: React.FC = () => {
+  const { t } = useI18n();
   const viewportQuery = useSessionStore((s) => s.viewportQuery);
   const snapshot = useSessionStore((s) => s.snapshot);
   const ftsActive = useSessionStore((s) => s.ftsActive);
@@ -62,9 +63,7 @@ export const FilterBar: React.FC = () => {
           ref={inputRef}
           compact
           className={styles.filterInput}
-          placeholder={
-            ftsMode ? "FTS5 search bodies/headers (Enter)…" : "Filter URL / Host / Method…"
-          }
+          placeholder={ftsMode ? t.navigator.ftsPlaceholder : t.navigator.filterPlaceholder}
           value={text}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={(e) => {
@@ -82,7 +81,7 @@ export const FilterBar: React.FC = () => {
           <button
             type="button"
             className={styles.filterClear}
-            aria-label="Clear filter"
+            aria-label={t.navigator.clearFilterAria}
             onClick={() => {
               setText("");
               clearFtsSearch();
@@ -105,7 +104,7 @@ export const FilterBar: React.FC = () => {
           }
         }}
       >
-        FTS
+        {t.navigator.ftsChip}
       </Chip>
 
       <Chip
@@ -115,7 +114,7 @@ export const FilterBar: React.FC = () => {
         data-testid="filter-ai-chip"
       >
         <IconSparkle size={10} />
-        AI
+        {t.navigator.aiChip}
       </Chip>
 
       <Chip
@@ -126,12 +125,13 @@ export const FilterBar: React.FC = () => {
             void updateViewportQuery({ focusHosts: [], offset: 0 });
           }
         }}
-        title="Click to clear active Focus Hosts"
+        title={t.navigator.focusClearTitle}
+        data-testid="filter-focus-chip"
       >
         <IconStar size={10} />
         {viewportQuery.focusHosts.length > 0
-          ? `Focused (${viewportQuery.focusHosts.length})`
-          : "All"}
+          ? t.navigator.focusedCount(viewportQuery.focusHosts.length)
+          : t.common.all}
       </Chip>
 
       <Chip
@@ -204,7 +204,7 @@ export const FilterBar: React.FC = () => {
           })
         }
       >
-        Paused
+        {t.navigator.pausedChip}
       </Chip>
 
       <span

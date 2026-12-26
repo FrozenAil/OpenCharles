@@ -12,7 +12,7 @@ import type {
 } from "../../bindings";
 import { isTauriRuntime } from "../../platform/blobUrl";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Drawer } from "../../ui/Drawer";
 import { Input } from "../../ui/Input";
@@ -38,6 +38,7 @@ function emptyMatcher() {
 }
 
 export const RulesDrawer: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const rulesInitialTab = useSessionStore((s) => s.rulesInitialTab);
   const ruleSet = useSessionStore((s) => s.ruleSet);
@@ -229,30 +230,34 @@ export const RulesDrawer: React.FC = () => {
   return (
     <Drawer
       open={open}
-      title="Rules & Scripts Manager"
+      title={t.rules.title}
       width={860}
       onClose={closeModal}
       footer={
         <>
           <Button size="small" onClick={() => void handleImportCharles()}>
-            Import Charles XML…
+            {t.rules.importCharlesXml}
           </Button>
           <Button size="small" onClick={() => void handleExportJson()}>
-            Export Rules…
+            {t.rules.exportRules}
           </Button>
           <Button size="small" variant="primary" onClick={closeModal}>
-            Close
+            {t.common.close}
           </Button>
         </>
       }
     >
       {importReport ? (
         <div className={styles.reportBanner} style={{ marginBottom: 10 }}>
-          Imported: SSL +{importReport.sslIncludesImported}, MapLocal +
-          {importReport.mapLocalImported}, MapRemote +{importReport.mapRemoteImported}, Rewrite +
-          {importReport.rewriteSetsImported} sets, Breakpoints +{importReport.breakpointsImported},
-          Throttle +{importReport.throttleHostsImported}
-          {importReport.warnings.length > 0 ? ` (${importReport.warnings.length} note(s))` : ""}
+          {t.rules.importSummary(
+            importReport.sslIncludesImported,
+            importReport.mapLocalImported,
+            importReport.mapRemoteImported,
+            importReport.rewriteSetsImported,
+            importReport.breakpointsImported,
+            importReport.throttleHostsImported,
+            importReport.warnings.length,
+          )}
         </div>
       ) : null}
 
@@ -263,7 +268,7 @@ export const RulesDrawer: React.FC = () => {
             className={clsx(styles.railBtn, tool === "mapLocal" && styles.railBtnActive)}
             onClick={() => setTool("mapLocal")}
           >
-            <span>Map Local</span>
+            <span>{t.rules.tabMapLocal}</span>
             <span className="tabular">{mlRules.length}</span>
           </button>
           <button
@@ -271,7 +276,7 @@ export const RulesDrawer: React.FC = () => {
             className={clsx(styles.railBtn, tool === "mapRemote" && styles.railBtnActive)}
             onClick={() => setTool("mapRemote")}
           >
-            <span>Map Remote</span>
+            <span>{t.rules.tabMapRemote}</span>
             <span className="tabular">{mrRules.length}</span>
           </button>
           <button
@@ -279,7 +284,7 @@ export const RulesDrawer: React.FC = () => {
             className={clsx(styles.railBtn, tool === "rewrite" && styles.railBtnActive)}
             onClick={() => setTool("rewrite")}
           >
-            <span>Rewrite</span>
+            <span>{t.rules.tabRewrite}</span>
             <span className="tabular">{rwRules.length}</span>
           </button>
           <button
@@ -288,7 +293,7 @@ export const RulesDrawer: React.FC = () => {
             onClick={() => setTool("breakpoints")}
             data-testid="rules-tab-breakpoints"
           >
-            <span>Breakpoints</span>
+            <span>{t.rules.tabBreakpoints}</span>
             <span className="tabular">{bpRules.length}</span>
           </button>
           <button
@@ -297,12 +302,14 @@ export const RulesDrawer: React.FC = () => {
             onClick={() => setTool("scripts")}
             data-testid="rules-tab-scripts"
           >
-            <span>Scripts (JS)</span>
+            <span>{t.rules.tabScripts}</span>
             <span className="tabular">{scRules.length}</span>
           </button>
           <button type="button" className={styles.railBtn} onClick={() => openModal("throttle")}>
-            <span>Throttle…</span>
-            <span className="tabular">{ruleSet?.throttle.enabled ? "ON" : "Off"}</span>
+            <span>{t.rules.tabThrottle}</span>
+            <span className="tabular">
+              {ruleSet?.throttle.enabled ? t.common.on : t.common.off}
+            </span>
           </button>
         </div>
 
@@ -315,38 +322,39 @@ export const RulesDrawer: React.FC = () => {
                 onChange={(e) => void toggleTool(tool, e.target.checked)}
               />
               <span>
-                Enable{" "}
-                {tool === "mapLocal"
-                  ? "Map Local"
-                  : tool === "mapRemote"
-                    ? "Map Remote"
-                    : tool === "breakpoints"
-                      ? "Breakpoints"
-                      : tool === "scripts"
-                        ? "QuickJS Scripts"
-                        : "Rewrite"}
+                {t.rules.enablePrefix(
+                  tool === "mapLocal"
+                    ? t.rules.toolMapLocal
+                    : tool === "mapRemote"
+                      ? t.rules.toolMapRemote
+                      : tool === "breakpoints"
+                        ? t.rules.toolBreakpoints
+                        : tool === "scripts"
+                          ? t.rules.toolScripts
+                          : t.rules.toolRewrite,
+                )}
               </span>
             </label>
           </div>
 
           {tool === "scripts" ? (
-            <Suspense fallback={<div className={styles.testerBox}>Loading CodeMirror 6…</div>}>
+            <Suspense fallback={<div className={styles.testerBox}>{t.rules.loadingEditor}</div>}>
               <LazyScriptEditorPanel />
             </Suspense>
           ) : (
             <>
               <div className={styles.formGrid} style={{ marginBottom: 10 }}>
                 <label className={styles.field}>
-                  <span>Rule Name</span>
+                  <span>{t.rules.ruleName}</span>
                   <Input
                     compact
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Descriptive name"
+                    placeholder={t.rules.ruleNamePlaceholder}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span>Host Pattern</span>
+                  <span>{t.rules.hostPattern}</span>
                   <Input
                     compact
                     value={newHost}
@@ -355,7 +363,7 @@ export const RulesDrawer: React.FC = () => {
                   />
                 </label>
                 <label className={styles.field}>
-                  <span>Path Glob</span>
+                  <span>{t.rules.pathGlob}</span>
                   <Input
                     compact
                     value={newPath}
@@ -365,7 +373,7 @@ export const RulesDrawer: React.FC = () => {
                 </label>
                 {tool === "mapLocal" ? (
                   <label className={styles.field}>
-                    <span>Local File Path (blank = inline JSON)</span>
+                    <span>{t.rules.localFilePath}</span>
                     <Input
                       compact
                       value={newTarget}
@@ -375,7 +383,7 @@ export const RulesDrawer: React.FC = () => {
                   </label>
                 ) : tool === "mapRemote" ? (
                   <label className={styles.field}>
-                    <span>Dest Host</span>
+                    <span>{t.rules.destHost}</span>
                     <Input
                       compact
                       value={newTarget}
@@ -398,7 +406,7 @@ export const RulesDrawer: React.FC = () => {
                         checked={bpReq}
                         onChange={(e) => setBpReq(e.target.checked)}
                       />
-                      <span>Request</span>
+                      <span>{t.rules.phaseRequest}</span>
                     </label>
                     <label className={styles.toggleLabel}>
                       <input
@@ -406,12 +414,12 @@ export const RulesDrawer: React.FC = () => {
                         checked={bpRes}
                         onChange={(e) => setBpRes(e.target.checked)}
                       />
-                      <span>Response</span>
+                      <span>{t.rules.phaseResponse}</span>
                     </label>
                   </div>
                 ) : (
                   <label className={styles.field}>
-                    <span>Header Name</span>
+                    <span>{t.rules.headerName}</span>
                     <Input
                       compact
                       value={newHeaderName}
@@ -421,7 +429,7 @@ export const RulesDrawer: React.FC = () => {
                 )}
                 {tool === "rewrite" ? (
                   <label className={styles.field}>
-                    <span>Header Value</span>
+                    <span>{t.rules.headerValue}</span>
                     <Input
                       compact
                       value={newHeaderVal}
@@ -436,11 +444,11 @@ export const RulesDrawer: React.FC = () => {
                       alignSelf: "flex-end",
                     }}
                   >
-                    30 s default AutoContinue
+                    {t.rules.bpTimeoutHint}
                   </div>
                 ) : (
                   <label className={styles.field}>
-                    <span>{tool === "mapLocal" ? "HTTP Status" : "Dest Port"}</span>
+                    <span>{tool === "mapLocal" ? t.rules.httpStatus : t.rules.destPort}</span>
                     <Input
                       compact
                       value={newStatus}
@@ -450,7 +458,7 @@ export const RulesDrawer: React.FC = () => {
                 )}
                 <div style={{ display: "flex", alignItems: "flex-end" }}>
                   <Button size="small" variant="primary" onClick={() => void addRule()}>
-                    + Add Rule
+                    {t.rules.addRule}
                   </Button>
                 </div>
               </div>
@@ -500,7 +508,7 @@ export const RulesDrawer: React.FC = () => {
                             variant="ghost"
                             onClick={() => void deleteRule("mapLocal", r.id)}
                           >
-                            Delete
+                            {t.common.delete}
                           </Button>
                         </div>
                       </div>
@@ -548,7 +556,7 @@ export const RulesDrawer: React.FC = () => {
                               variant="ghost"
                               onClick={() => void deleteRule("mapRemote", r.id)}
                             >
-                              Delete
+                              {t.common.delete}
                             </Button>
                           </div>
                         </div>
@@ -571,7 +579,7 @@ export const RulesDrawer: React.FC = () => {
                                 variant="ghost"
                                 onClick={() => void deleteRule("breakpoints", r.id)}
                               >
-                                Delete
+                                {t.common.delete}
                               </Button>
                             </div>
                           </div>
@@ -618,7 +626,7 @@ export const RulesDrawer: React.FC = () => {
                                 variant="ghost"
                                 onClick={() => void deleteRule("rewrite", r.id)}
                               >
-                                Delete
+                                {t.common.delete}
                               </Button>
                             </div>
                           </div>
@@ -626,9 +634,7 @@ export const RulesDrawer: React.FC = () => {
               </div>
 
               <div className={styles.testerBox}>
-                <strong style={{ fontSize: "var(--och-fs-xs)" }}>
-                  Live Rule Tester (evaluated in Rust via regex + fancy-regex)
-                </strong>
+                <strong style={{ fontSize: "var(--och-fs-xs)" }}>{t.rules.testerTitle}</strong>
                 <div className={styles.rowBetween}>
                   <select
                     className={styles.selectInput}
@@ -647,7 +653,7 @@ export const RulesDrawer: React.FC = () => {
                     style={{ flex: 1 }}
                   />
                   <Button size="small" onClick={() => void runTest()}>
-                    Test URL
+                    {t.rules.testUrl}
                   </Button>
                 </div>
                 {testResult ? (

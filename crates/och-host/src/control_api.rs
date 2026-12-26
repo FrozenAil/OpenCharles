@@ -18,7 +18,7 @@ use och_cert::CertificateAuthority;
 use och_core::{BodyPart, FlowId, OchError, ViewportQuery, now_epoch_ms};
 use och_mcp::ReplayFlowParams;
 use och_proto::{ProtoService, StreamFrameStore};
-use och_proxy::{BreakpointEdit, BreakpointQueue, BreakpointResolution};
+use och_proxy::{BreakpointEdit, BreakpointQueue, BreakpointResolution, UpstreamProxyConfig};
 use och_redact::Redactor;
 use och_rules::{RuleEngine, RuleEntry, RuleToolKind, SslProxyingConfig};
 use och_script::ScriptPool;
@@ -54,9 +54,11 @@ pub struct DaemonDiscovery {
 #[derive(Clone)]
 pub struct ControlApiState {
     pub auth_token: String,
+    pub data_dir: PathBuf,
     pub proxy_addr: Arc<parking_lot::RwLock<SocketAddr>>,
     pub mcp_addr: Arc<parking_lot::RwLock<Option<SocketAddr>>>,
     pub allow_lan: Arc<AtomicBool>,
+    pub upstream_proxy: Arc<parking_lot::RwLock<Option<UpstreamProxyConfig>>>,
     pub ca: Arc<CertificateAuthority>,
     pub ca_cert_path: PathBuf,
     pub ai_traces: Arc<AiTraceStore>,
@@ -665,6 +667,11 @@ async fn dispatch_rpc(
         ),
         "host_info" => {
             let rules = state.rules.get_config();
+            let upstream_proxy_url = state
+                .upstream_proxy
+                .read()
+                .as_ref()
+                .map(UpstreamProxyConfig::raw_url);
             json_response(
                 StatusCode::OK,
                 &json!({
@@ -672,6 +679,7 @@ async fn dispatch_rpc(
                     "mcp_addr": state.mcp_addr.read().map(|a| a.to_string()),
                     "recording": state.storage.is_recording(),
                     "allow_lan": state.allow_lan.load(Ordering::Acquire),
+                    "upstream_proxy_url": upstream_proxy_url,
                     "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
                     "l1_count": state.storage.l1().len(),
                     "pending_breakpoints": state.breakpoints.pending_count(),
@@ -679,6 +687,36 @@ async fn dispatch_rpc(
                     "rules": rules,
                 }),
             )
+        }
+        "upstream_proxy_set" => {
+            let raw_url = params.get("url").and_then(Value::as_str);
+            let parsed = match raw_url {
+                Some(s) => match UpstreamProxyConfig::parse(s) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() }));
+                    }
+                },
+                None => None,
+            };
+            let listen_addr = *state.proxy_addr.read();
+            if let Some(ref cfg) = parsed
+                && cfg.matches_listener(listen_addr)
+            {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({ "error": "upstream proxy cannot point to OpenCharles' own listen address" }),
+                );
+            }
+            let persisted = parsed.as_ref().map(UpstreamProxyConfig::raw_url);
+            if let Err(e) = crate::persist_upstream_proxy(&state.data_dir, persisted.as_deref()) {
+                return json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &json!({ "error": e.to_string() }),
+                );
+            }
+            *state.upstream_proxy.write() = parsed;
+            json_response(StatusCode::OK, &json!({ "upstream_proxy_url": persisted }))
         }
         "recording_set" => {
             let enabled = params

@@ -363,3 +363,99 @@
   padding: 20px;
   text-align: center;
 }
+
+.emptyGuide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 560px;
+  margin: 24px auto;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-elevated);
+  color: var(--och-text-primary);
+  font-size: var(--och-fs-xs);
+}
+
+.emptyGuideHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.emptyGuideTitle {
+  font-size: var(--och-fs-md);
+  color: var(--och-text-primary);
+}
+
+.emptyGuideText {
+  margin: 0;
+  color: var(--och-text-secondary);
+  line-height: 1.5;
+}
+
+.emptyGuideMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--och-text-secondary);
+}
+
+.emptyConflictCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--och-status-4xx);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+}
+
+.emptyConflictText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 240px;
+}
+
+.emptyGuideCmds {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emptyGuideCmdLabel {
+  color: var(--och-text-secondary);
+  font-weight: 600;
+}
+
+.emptyCmdRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+}
+
+.emptyCmdRow code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emptyGuideActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

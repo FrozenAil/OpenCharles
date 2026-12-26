@@ -2,7 +2,7 @@ import { autocompletion, type Completion, type CompletionContext } from "@codemi
 import React, { useEffect, useMemo, useState } from "react";
 import type { ScriptLogEntryDto, ScriptRuleDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { CodeViewer } from "../../ui/CodeViewer";
@@ -64,6 +64,7 @@ function extractCompletionsFromDts(dts: string): Completion[] {
 const DEFAULT_SCRIPT_TEMPLATE = `function onRequest(ctx) {\n  ctx.headers["x-och-script"] = "active";\n  console.log("intercepted", ctx.flowId, ctx.path);\n}\n`;
 
 export const ScriptEditorPanel: React.FC = () => {
+  const { t } = useI18n();
   const ruleSet = useSessionStore((s) => s.ruleSet);
   const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
   const showToast = useSessionStore((s) => s.showToast);
@@ -247,25 +248,25 @@ export const ScriptEditorPanel: React.FC = () => {
             </Chip>
           ))}
           <Button size="small" onClick={handleNew}>
-            + New Script
+            {t.scripts.newScript}
           </Button>
         </div>
         <Button size="small" variant="primary" onClick={() => void handleSave()}>
-          Save Script
+          {t.scripts.saveScript}
         </Button>
       </div>
 
       <div className={styles.formGrid}>
         <label className={styles.field}>
-          <span>Name</span>
+          <span>{t.scripts.name}</span>
           <Input compact value={name} onChange={(e) => patchDraft({ name: e.target.value })} />
         </label>
         <label className={styles.field}>
-          <span>Host Pattern</span>
+          <span>{t.scripts.hostPattern}</span>
           <Input compact value={host} onChange={(e) => patchDraft({ host: e.target.value })} />
         </label>
         <label className={styles.field}>
-          <span>Path Glob</span>
+          <span>{t.scripts.pathGlob}</span>
           <Input compact value={path} onChange={(e) => patchDraft({ path: e.target.value })} />
         </label>
       </div>
@@ -277,7 +278,7 @@ export const ScriptEditorPanel: React.FC = () => {
             checked={includeBody}
             onChange={(e) => patchDraft({ includeBody: e.target.checked })}
           />
-          <span>Include Body (max 2 MiB)</span>
+          <span>{t.scripts.includeBody}</span>
         </label>
         <label className={styles.toggleLabel}>
           <input
@@ -285,7 +286,7 @@ export const ScriptEditorPanel: React.FC = () => {
             checked={failOpen}
             onChange={(e) => patchDraft({ failOpen: e.target.checked })}
           />
-          <span>Fail-Open on Error/Timeout (250 ms QuickJS cap)</span>
+          <span>{t.scripts.failOpen}</span>
         </label>
       </div>
 
@@ -311,20 +312,20 @@ export const ScriptEditorPanel: React.FC = () => {
       <div className={styles.testerBox} data-testid="script-console-panel">
         <div className={styles.rowBetween}>
           <strong style={{ fontSize: "var(--och-fs-xs)" }}>
-            Console Ring Buffer (max 200 lines · {logs.length} shown)
+            {t.scripts.consoleTitle(logs.length)}
           </strong>
           <div className={styles.actionsInline}>
             <Button size="small" variant="ghost" onClick={() => void refreshLogs()}>
-              Refresh
+              {t.common.refresh}
             </Button>
             <Button size="small" variant="ghost" onClick={() => void clearLogs()}>
-              Clear
+              {t.common.clear}
             </Button>
           </div>
         </div>
         {logs.length === 0 ? (
           <div style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-faint)" }}>
-            No console output or errors recorded for this rule yet.
+            {t.scripts.consoleEmpty}
           </div>
         ) : (
           <div

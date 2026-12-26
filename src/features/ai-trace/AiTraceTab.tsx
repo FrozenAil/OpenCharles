@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import type { AiTraceDetailDto } from "../../bindings";
 import { formatCostUsd, formatDurationMs, formatTokens } from "../../platform/formatters";
 import { ipc, subscribeActiveStreamRaw } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { CodeViewer } from "../../ui/CodeViewer";
@@ -25,6 +25,7 @@ const TpsSparkline: React.FC<{ tps: number }> = ({ tps }) => {
 };
 
 export const AiTraceTab: React.FC = () => {
+  const { t } = useI18n();
   const selectedFlowId = useSessionStore((s) => s.selectedFlowId);
   const selectedFlowRow = useSessionStore((s) => s.selectedFlowRow);
   const openPromptDiff = useSessionStore((s) => s.openPromptDiff);
@@ -77,7 +78,7 @@ export const AiTraceTab: React.FC = () => {
     return (
       <div className={styles.emptyPane}>
         <IconSparkle size={18} />
-        <span>No structured LLM trace captured for this flow.</span>
+        <span>{t.ai.empty}</span>
       </div>
     );
   }
@@ -102,7 +103,7 @@ export const AiTraceTab: React.FC = () => {
         <Chip tone="ai">
           <IconSparkle size={10} />
           <span>
-            {trace.provider} · {trace.model ?? "unknown"}
+            {trace.provider} · {trace.model ?? t.common.unknown}
           </span>
         </Chip>
 
@@ -119,16 +120,18 @@ export const AiTraceTab: React.FC = () => {
 
         <span className={styles.metricPill}>
           In: {formatTokens(trace.inputTokens)} · Out: {formatTokens(trace.outputTokens)}
-          {trace.usageEstimated ? " (est)" : ""}
+          {trace.usageEstimated ? t.ai.estimatedTag : ""}
         </span>
 
         {trace.cachedTokens > 0 ? (
           <span className={clsx(styles.metricPill, styles.metricCache)}>
-            Cache Hit {cacheHitPct}% ({formatTokens(trace.cachedTokens)} tok)
+            {t.ai.cacheHit(cacheHitPct, formatTokens(trace.cachedTokens))}
           </span>
         ) : null}
 
-        <span className={styles.metricPill}>Cost: {formatCostUsd(trace.estimatedCostUsd)}</span>
+        <span className={styles.metricPill}>
+          {t.ai.costLabel} {formatCostUsd(trace.estimatedCostUsd)}
+        </span>
 
         <Button
           size="small"
@@ -138,7 +141,7 @@ export const AiTraceTab: React.FC = () => {
           data-testid="prompt-diff-btn"
         >
           <IconDiff size={12} />
-          <span>Prompt Diff</span>
+          <span>{t.ai.promptDiff}</span>
         </Button>
       </div>
 
@@ -150,10 +153,7 @@ export const AiTraceTab: React.FC = () => {
               className={styles.cardHeader}
               onClick={() => setToolsOpen((o) => !o)}
             >
-              <span>
-                {trace.tools.length} Tools Registered (~{formatTokens(estToolsTokens)} prompt
-                tokens)
-              </span>
+              <span>{t.ai.toolsRegistered(trace.tools.length, formatTokens(estToolsTokens))}</span>
               {toolsOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </button>
             {toolsOpen ? (
@@ -181,9 +181,7 @@ export const AiTraceTab: React.FC = () => {
               className={styles.cardHeader}
               onClick={() => setSysOpen((o) => !o)}
             >
-              <span>
-                System Prompt ({formatTokens(estSysTokens)} tok · {sysSharePct}% of input)
-              </span>
+              <span>{t.ai.systemPrompt(formatTokens(estSysTokens), sysSharePct)}</span>
               {sysOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </button>
             <div className={styles.cardBody}>
@@ -195,7 +193,7 @@ export const AiTraceTab: React.FC = () => {
         {trace.messages.length > 0 ? (
           <div className={styles.card}>
             <div className={styles.cardHeader}>
-              <span>Conversation History ({trace.messages.length} turns)</span>
+              <span>{t.ai.conversationHistory(trace.messages.length)}</span>
             </div>
             <div>
               {visibleMessages.map((msg, idx) => (
@@ -208,7 +206,7 @@ export const AiTraceTab: React.FC = () => {
                       }}
                     >
                       <Button size="small" onClick={() => setShowAllTurns(true)}>
-                        Expand {trace.messages.length - 4} earlier turns…
+                        {t.ai.expandEarlier(trace.messages.length - 4)}
                       </Button>
                     </div>
                   ) : null}
@@ -234,7 +232,7 @@ export const AiTraceTab: React.FC = () => {
               className={styles.cardHeader}
               onClick={() => setThinkingOpen((o) => !o)}
             >
-              <span>Thinking / Reasoning Trace</span>
+              <span>{t.ai.thinkingTrace}</span>
               {thinkingOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </button>
             {thinkingOpen ? <div className={styles.thinkingBody}>{trace.thinkingText}</div> : null}
@@ -243,7 +241,7 @@ export const AiTraceTab: React.FC = () => {
 
         <div className={styles.card}>
           <div className={styles.cardHeader}>
-            <span>Assistant Output</span>
+            <span>{t.ai.assistantOutput}</span>
             {trace.stopReason ? (
               <span className="mono" style={{ color: "var(--och-text-secondary)" }}>
                 stop_reason: {trace.stopReason}
@@ -251,7 +249,7 @@ export const AiTraceTab: React.FC = () => {
             ) : null}
           </div>
           <div className={styles.cardBody}>
-            {trace.assistantText || "(no text content emitted)"}
+            {trace.assistantText || t.ai.noTextEmitted}
             {trace.toolCalls.map((tc, idx) => (
               <div key={`${tc.id}-${idx}`} className={styles.toolCallCard}>
                 <div className={styles.toolCallHead}>
@@ -259,7 +257,7 @@ export const AiTraceTab: React.FC = () => {
                     tool_call: <strong>{tc.name}</strong> ({tc.id || `#${idx}`})
                   </span>
                   <span className={tc.validJson ? styles.validBadge : styles.invalidBadge}>
-                    {tc.validJson ? "Valid JSON" : "Malformed JSON"}
+                    {tc.validJson ? t.ai.validJson : t.ai.malformedJson}
                   </span>
                 </div>
                 <CodeViewer value={tc.argumentsJson} language="json" readOnly minHeight={56} />

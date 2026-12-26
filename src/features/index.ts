@@ -1,4 +1,5 @@
 import { registerAction } from "../platform/actions";
+import { getMessages } from "../platform/i18n";
 import { copyText, ipc } from "../platform/ipc";
 import { useSessionStore } from "../platform/sessionStore";
 
@@ -44,7 +45,8 @@ export function registerAllActions(): void {
         return;
       }
       const nextId = await ipc.flowRepeat(id);
-      useSessionStore.getState().showToast(`Replayed Flow #${id} -> #${nextId}`);
+      const st = useSessionStore.getState();
+      st.showToast(getMessages(st.locale).toasts.replayedFlow(id, nextId));
     },
   });
 
@@ -88,7 +90,8 @@ export function registerAllActions(): void {
       }
       const url = `${row.scheme}://${row.host}${row.port === 443 || row.port === 80 ? "" : `:${row.port}`}${row.path}`;
       await copyText(url);
-      useSessionStore.getState().showToast("Copied URL");
+      const st = useSessionStore.getState();
+      st.showToast(getMessages(st.locale).toasts.copied("URL"));
     },
   });
 
@@ -104,7 +107,8 @@ export function registerAllActions(): void {
       }
       const cmd = await ipc.flowExportCurl(id, false);
       await copyText(cmd);
-      useSessionStore.getState().showToast("Copied cURL command");
+      const st = useSessionStore.getState();
+      st.showToast(getMessages(st.locale).toasts.copied("cURL"));
     },
   });
 
@@ -120,7 +124,8 @@ export function registerAllActions(): void {
       }
       const cmd = await ipc.flowExportCurl(id, true);
       await copyText(cmd);
-      useSessionStore.getState().showToast("Copied redacted cURL command");
+      const st = useSessionStore.getState();
+      st.showToast(getMessages(st.locale).toasts.copied("redacted cURL"));
     },
   });
 
@@ -248,6 +253,15 @@ export function registerAllActions(): void {
   });
 
   registerAction({
+    id: "capture.upstreamProxy",
+    title: "Configure Upstream Proxy Chain (Clash / SOCKS5)…",
+    category: "Capture",
+    run: () => {
+      window.dispatchEvent(new CustomEvent("och:open-proxy-popover"));
+    },
+  });
+
+  registerAction({
     id: "tools.sslProxying",
     title: "SSL Proxying Settings…",
     category: "Tools",
@@ -312,10 +326,17 @@ export function registerAllActions(): void {
     id: "io.exportSession",
     title: "Export Session…",
     category: "File",
-    run: () =>
-      useSessionStore
-        .getState()
-        .showToast("Session export available via opencharles desktop file dialog"),
+    run: () => {
+      const st = useSessionStore.getState();
+      st.showToast(getMessages(st.locale).toasts.exportDesktopHint);
+    },
+  });
+
+  registerAction({
+    id: "appearance.toggleLanguage",
+    title: "Switch Language (简体中文 / English)",
+    category: "Appearance",
+    run: () => useSessionStore.getState().toggleLocale(),
   });
 
   registerAction({

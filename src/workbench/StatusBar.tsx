@@ -1,9 +1,10 @@
 import React from "react";
 import { formatBytes } from "../platform/formatters";
-import { useSessionStore } from "../platform/sessionStore";
+import { useI18n, useSessionStore } from "../platform/sessionStore";
 import styles from "./workbench.module.css";
 
 export const StatusBar: React.FC = () => {
+  const { t } = useI18n();
   const hostStatus = useSessionStore((s) => s.hostStatus);
   const snapshot = useSessionStore((s) => s.snapshot);
   const keymapPreset = useSessionStore((s) => s.keymapPreset);
@@ -18,10 +19,10 @@ export const StatusBar: React.FC = () => {
   const rssBytes = hostStatus?.rssBytes ?? 0;
   const hostModeLabel =
     hostStatus?.daemonMode === "attached" && hostStatus.attachedPid
-      ? `Attached PID ${hostStatus.attachedPid}`
-      : "Embedded";
+      ? t.statusBar.attachedPid(hostStatus.attachedPid)
+      : t.statusBar.embedded;
   const throttleActive = hostStatus?.throttleEnabled ?? false;
-  const throttleLabel = hostStatus?.throttleLabel ?? "Off";
+  const throttleLabel = hostStatus?.throttleLabel ?? t.common.off;
 
   return (
     <footer className={styles.statusBar}>
@@ -29,18 +30,24 @@ export const StatusBar: React.FC = () => {
         {hostModeLabel}
       </span>
       <span className={styles.statusItem}>
-        Listening <span className="mono">{listenAddr}</span>
+        {t.statusBar.listening} <span className="mono">{listenAddr}</span>
       </span>
-      <span className={styles.statusItem}>L1: {snapshot.totalFlows.toLocaleString()} / 20,000</span>
-      <span className={styles.statusItem}>Matched: {snapshot.matchedFlows.toLocaleString()}</span>
-      <span className={styles.statusItem}>Mem: {rssBytes > 0 ? formatBytes(rssBytes) : "—"}</span>
+      <span className={styles.statusItem}>
+        {t.statusBar.l1}: {snapshot.totalFlows.toLocaleString()} / 20,000
+      </span>
+      <span className={styles.statusItem}>
+        {t.statusBar.matched}: {snapshot.matchedFlows.toLocaleString()}
+      </span>
+      <span className={styles.statusItem}>
+        {t.statusBar.mem}: {rssBytes > 0 ? formatBytes(rssBytes) : "—"}
+      </span>
       {throttleActive ? (
         <span
           className={styles.statusItem}
           style={{ color: "var(--och-badge-throttled)", fontWeight: 600 }}
           data-testid="statusbar-throttle"
         >
-          Throttle: {throttleLabel}
+          {t.statusBar.throttle(throttleLabel)}
         </span>
       ) : null}
       <span className={styles.statusSpacer} />
@@ -50,7 +57,7 @@ export const StatusBar: React.FC = () => {
         onClick={() => switchKeymap(keymapPreset === "charles" ? "proxyman" : "charles")}
         data-testid="keymap-toggle-btn"
       >
-        Keymap: {keymapPreset === "charles" ? "Charles" : "Proxyman"}
+        {t.statusBar.keymap(keymapPreset === "charles" ? "Charles" : "Proxyman")}
       </button>
       <button
         type="button"
@@ -58,10 +65,10 @@ export const StatusBar: React.FC = () => {
         onClick={toggleCompact}
         data-testid="compact-toggle-btn"
       >
-        {compact ? "Density: Compact" : "Density: Default"}
+        {compact ? t.statusBar.densityCompact : t.statusBar.densityDefault}
       </button>
       <button type="button" className={styles.statusBtn} onClick={toggleTheme}>
-        {theme === "dark" ? "Theme: Dark" : "Theme: Light"}
+        {theme === "dark" ? t.statusBar.themeDark : t.statusBar.themeLight}
       </button>
     </footer>
   );

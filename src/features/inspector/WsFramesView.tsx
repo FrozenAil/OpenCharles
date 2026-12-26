@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { StreamFrameDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
+import { useI18n } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { CodeViewer } from "../../ui/CodeViewer";
@@ -28,6 +29,7 @@ function prettyMaybeJson(raw: string): { text: string; isJson: boolean } {
 }
 
 export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) => {
+  const { t } = useI18n();
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
   const [frames, setFrames] = useState<StreamFrameDto[]>([]);
@@ -96,7 +98,7 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
     <div className={styles.content} data-testid="ws-frames-view">
       <div className={styles.subBar}>
         <Chip active={dirFilter === "all"} onClick={() => setDirFilter("all")}>
-          All ({total})
+          {t.common.all} ({total})
         </Chip>
         <Chip
           tone={dirFilter === "send" ? "accent" : "neutral"}
@@ -104,7 +106,7 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
           onClick={() => setDirFilter("send")}
           data-testid="ws-filter-send"
         >
-          ↑ Send
+          {t.ws.send}
         </Chip>
         <Chip
           tone={dirFilter === "recv" ? "ok" : "neutral"}
@@ -112,11 +114,11 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
           onClick={() => setDirFilter("recv")}
           data-testid="ws-filter-recv"
         >
-          ↓ Recv
+          {t.ws.recv}
         </Chip>
         <Input
           compact
-          placeholder="Search frames…"
+          placeholder={t.ws.searchPlaceholder}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           style={{ width: 160 }}
@@ -127,7 +129,7 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
             disabled={offset <= 0}
             onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
           >
-            Prev
+            {t.common.prev}
           </Button>
           <span className="tabular mono" style={{ fontSize: "var(--och-fs-xs)" }}>
             {offset}–{Math.min(offset + PAGE_SIZE, total)} / {total}
@@ -137,7 +139,7 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
             disabled={offset + PAGE_SIZE >= total}
             onClick={() => setOffset(offset + PAGE_SIZE)}
           >
-            Next
+            {t.common.next}
           </Button>
         </div>
       </div>
@@ -156,7 +158,7 @@ export const WsFramesView: React.FC<WsFramesViewProps> = ({ flowId, redacted }) 
         >
           {filtered.length === 0 ? (
             <div className={styles.emptyPane}>
-              <span>No frames match the active filter.</span>
+              <span>{t.ws.noFrames}</span>
             </div>
           ) : (
             <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>

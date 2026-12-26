@@ -1,15 +1,17 @@
 import clsx from "clsx";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { executeAction, listActions } from "../../platform/actions";
+import { translateActionCategory, translateActionTitle } from "../../platform/i18n";
 import { formatShortcutForDisplay } from "../../platform/keymap";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Dialog } from "../../ui/Dialog";
 import { Kbd } from "../../ui/Kbd";
 import styles from "./commandPalette.module.css";
 
 interface PaletteItem {
   id: string;
-  group: "Actions" | "Hosts";
+  groupKey: "actions" | "hosts";
+  groupLabel: string;
   title: string;
   shortcut: string | null;
   isToggle?: boolean;
@@ -18,6 +20,7 @@ interface PaletteItem {
 }
 
 export const CommandPalette: React.FC = () => {
+  const { locale, t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const keymapPreset = useSessionStore((s) => s.keymapPreset);
   const hostTree = useSessionStore((s) => s.snapshot.hostTree);
@@ -46,17 +49,32 @@ export const CommandPalette: React.FC = () => {
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
     const actionItems: PaletteItem[] = listActions()
-      .filter((a) => !q || a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
       .map((a) => ({
-        id: `a:${a.id}`,
-        group: "Actions",
-        title: a.title,
-        shortcut: formatShortcutForDisplay(a.id, keymapPreset),
-        isToggle: a.isToggle,
-        checked: a.getChecked?.(),
+        action: a,
+        displayTitle: translateActionTitle(a.id, a.title, locale),
+        zhTitle: translateActionTitle(a.id, a.title, "zh-CN"),
+        displayCategory: translateActionCategory(a.category, locale),
+      }))
+      .filter(
+        ({ action, displayTitle, zhTitle, displayCategory }) =>
+          !q ||
+          displayTitle.toLowerCase().includes(q) ||
+          zhTitle.toLowerCase().includes(q) ||
+          action.title.toLowerCase().includes(q) ||
+          displayCategory.toLowerCase().includes(q) ||
+          action.id.toLowerCase().includes(q),
+      )
+      .map(({ action, displayTitle }) => ({
+        id: `a:${action.id}`,
+        groupKey: "actions",
+        groupLabel: t.palette.groupActions,
+        title: displayTitle,
+        shortcut: formatShortcutForDisplay(action.id, keymapPreset),
+        isToggle: action.isToggle,
+        checked: action.getChecked?.(),
         run: () => {
-          executeAction(a.id);
-          if (!a.isToggle) {
+          executeAction(action.id);
+          if (!action.isToggle) {
             closeModal();
           }
         },
@@ -66,8 +84,9 @@ export const CommandPalette: React.FC = () => {
       .slice(0, 20)
       .map((h) => ({
         id: `h:${h.host}:${h.port}`,
-        group: "Hosts",
-        title: `Focus Host: ${h.host} (${h.flowCount})`,
+        groupKey: "hosts",
+        groupLabel: t.palette.groupHosts,
+        title: t.palette.focusHost(h.host, h.flowCount),
         shortcut: null,
         isToggle: true,
         checked: h.focused,
@@ -77,18 +96,18 @@ export const CommandPalette: React.FC = () => {
         },
       }));
     return [...actionItems, ...hostItems];
-  }, [query, keymapPreset, hostTree, closeModal, toggleFocusHost]);
+  }, [query, keymapPreset, hostTree, closeModal, toggleFocusHost, locale, t.palette]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, items.length - 1));
 
   return (
-    <Dialog open={open} title="Command Palette" width={580} onClose={handleClose}>
+    <Dialog open={open} title={t.palette.title} width={580} onClose={handleClose}>
       <div style={{ margin: "-14px" }} data-testid="command-palette">
         <div className={styles.searchRow}>
           <input
             ref={inputRef}
             className={styles.searchInput}
-            placeholder="Search actions, tools, keymaps, or hosts…"
+            placeholder={t.palette.placeholder}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -112,8 +131,8 @@ export const CommandPalette: React.FC = () => {
         <div className={styles.list}>
           {items.map((item, idx) => (
             <React.Fragment key={item.id}>
-              {idx === 0 || items[idx - 1]?.group !== item.group ? (
-                <div className={styles.groupLabel}>{item.group}</div>
+              {idx === 0 || items[idx - 1]?.groupKey !== item.groupKey ? (
+                <div className={styles.groupLabel}>{item.groupLabel}</div>
               ) : null}
               <button
                 type="button"
@@ -125,7 +144,7 @@ export const CommandPalette: React.FC = () => {
                 <span className={styles.meta}>
                   {item.isToggle ? (
                     <span className={clsx(styles.toggleState, item.checked && styles.toggleOn)}>
-                      {item.checked ? "ON" : "OFF"}
+                      {item.checked ? t.common.on : t.common.off}
                     </span>
                   ) : null}
                   {item.shortcut ? <Kbd>{item.shortcut}</Kbd> : null}

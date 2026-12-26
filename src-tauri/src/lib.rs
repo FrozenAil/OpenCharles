@@ -24,6 +24,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::session::flow_search_fts,
             commands::session::cancel_request,
             commands::capture_tls::system_proxy_set,
+            commands::capture_tls::upstream_proxy_set,
             commands::capture_tls::ca_trust_status,
             commands::capture_tls::ca_install_system_trust,
             commands::capture_tls::ca_export_pem,

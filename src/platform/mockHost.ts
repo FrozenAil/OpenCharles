@@ -1223,6 +1223,8 @@ export class InBrowserMockHost {
   private revision = 1;
   private recording = true;
   private allowLan = false;
+  private upstreamProxyUrl: string | null = null;
+  private detectedSystemProxy: string | null = null;
   private systemProxyEnabled = false;
   private mcpEnabled = true;
   private currentQuery: ViewportQueryDto = {
@@ -1548,6 +1550,14 @@ export class InBrowserMockHost {
         revision: this.revision,
         totalFlows: this.flows.length,
       }),
+      clearFlows: (): void => {
+        this.flows = [];
+        this.pendingBreakpoints = [];
+        this.bumpAndEmit();
+      },
+      setDetectedSystemProxy: (url: string | null): void => {
+        this.detectedSystemProxy = url;
+      },
     };
   }
 
@@ -1769,6 +1779,8 @@ export class InBrowserMockHost {
       listenAddr: this.allowLan ? "0.0.0.0:8888" : "127.0.0.1:8888",
       recording: this.recording,
       allowLan: this.allowLan,
+      upstreamProxyUrl: this.upstreamProxyUrl,
+      detectedSystemProxy: this.detectedSystemProxy,
       systemProxyEnabled: this.systemProxyEnabled,
       systemProxyMode: "dry_run",
       watchdogActive: this.systemProxyEnabled,
@@ -1917,6 +1929,16 @@ export class InBrowserMockHost {
         ? "DryRun: simulated OS proxy enablement with watchdog guard."
         : "DryRun: restored simulated OS proxy state.",
     };
+  }
+
+  setUpstreamProxy(url: string | null): HostStatusDto {
+    const trimmed = url ? url.trim() : "";
+    this.upstreamProxyUrl = trimmed
+      ? trimmed.includes("://")
+        ? trimmed
+        : `http://${trimmed}`
+      : null;
+    return this.getHostStatus();
   }
 
   getCaTrustStatus(): CaTrustStatusDto {

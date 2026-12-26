@@ -145,6 +145,8 @@ pub struct HostStatusDto {
     pub listen_addr: String,
     pub recording: bool,
     pub allow_lan: bool,
+    pub upstream_proxy_url: Option<String>,
+    pub detected_system_proxy: Option<String>,
     pub system_proxy_enabled: bool,
     pub system_proxy_mode: String,
     pub watchdog_active: bool,

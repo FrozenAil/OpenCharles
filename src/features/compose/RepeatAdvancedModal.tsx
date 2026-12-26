@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import type { RepeatSummaryDto } from "../../bindings";
 import { formatDurationMs } from "../../platform/formatters";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Input } from "../../ui/Input";
@@ -11,6 +11,7 @@ import styles from "./compose.module.css";
 let reqSeq = 1;
 
 export const RepeatAdvancedModal: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const selectedFlowId = useSessionStore((s) => s.selectedFlowId);
   const closeModal = useSessionStore((s) => s.closeModal);
@@ -54,21 +55,21 @@ export const RepeatAdvancedModal: React.FC = () => {
   return (
     <Dialog
       open={open}
-      title={`Repeat Advanced — Flow #${selectedFlowId ?? ""}`}
+      title={t.compose.repeatTitle(selectedFlowId ?? "")}
       width={460}
       onClose={closeModal}
       footer={
         <>
           {running ? (
             <Button size="small" variant="danger" onClick={() => void cancel()}>
-              Cancel
+              {t.common.cancel}
             </Button>
           ) : null}
           <Button size="small" onClick={closeModal}>
-            Close
+            {t.common.close}
           </Button>
           <Button size="small" variant="primary" disabled={running} onClick={() => void run()}>
-            {running ? "Running…" : "Start"}
+            {running ? t.compose.running : t.compose.startBtn}
           </Button>
         </>
       }
@@ -76,23 +77,24 @@ export const RepeatAdvancedModal: React.FC = () => {
       <div className={styles.stack}>
         <div className={styles.formGrid}>
           <label className={styles.field}>
-            <span>Iterations</span>
+            <span>{t.compose.iterations}</span>
             <Input compact value={iterations} onChange={(e) => setIterations(e.target.value)} />
           </label>
           <label className={styles.field}>
-            <span>Concurrency</span>
+            <span>{t.compose.concurrency}</span>
             <Input compact value={concurrency} onChange={(e) => setConcurrency(e.target.value)} />
           </label>
           <label className={styles.field}>
-            <span>Delay (ms)</span>
+            <span>{t.compose.delayMs}</span>
             <Input compact value={delayMs} onChange={(e) => setDelayMs(e.target.value)} />
           </label>
         </div>
         {summary ? (
           <div className={styles.summaryBox}>
-            Total: {summary.total} | Succeeded: {summary.succeeded} | Failed: {summary.failed}
-            {summary.cancelled ? " (Cancelled)" : ""}
-            {"\n"}Avg Latency: {formatDurationMs(summary.avgDurationMs ?? 0)}
+            Total: {summary.total} | OK: {summary.succeeded} | Err: {summary.failed}
+            {summary.cancelled ? t.compose.cancelled : ""}
+            {"\n"}
+            {t.compose.avgLatency} {formatDurationMs(summary.avgDurationMs ?? 0)}
           </div>
         ) : null}
       </div>

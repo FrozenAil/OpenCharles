@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { SslProxyingConfigDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Input } from "../../ui/Input";
@@ -11,6 +11,7 @@ import styles from "./rules.module.css";
 type SslTab = "include" | "exclude";
 
 export const SslProxyingModal: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const sslConfig = useSessionStore((s) => s.sslConfig);
   const closeModal = useSessionStore((s) => s.closeModal);
@@ -34,7 +35,7 @@ export const SslProxyingModal: React.FC = () => {
     setDraft(next);
     await ipc.sslProxyingUpdate(next);
     await refreshHostMetadata();
-    showToast("SSL Proxying settings saved");
+    showToast(t.toasts.sslSaved);
   };
 
   const addLocation = async (): Promise<void> => {
@@ -66,7 +67,7 @@ export const SslProxyingModal: React.FC = () => {
     const updated = await ipc.sslProxyingUnpinHost(host);
     setDraft(updated);
     await refreshHostMetadata();
-    showToast(`Unpinned ${host} — MITM re-enabled`);
+    showToast(t.toasts.sslUnpinned(host));
   };
 
   const rules = tab === "include" ? (draft?.includeRules ?? []) : (draft?.excludeRules ?? []);
@@ -74,10 +75,10 @@ export const SslProxyingModal: React.FC = () => {
   return (
     <Dialog
       open={open}
-      title="SSL Proxying Settings"
+      title={t.ssl.title}
       width={660}
       onClose={handleClose}
-      footer={<Button onClick={handleClose}>Done</Button>}
+      footer={<Button onClick={handleClose}>{t.common.done}</Button>}
     >
       {draft ? (
         <div className={styles.section}>
@@ -88,7 +89,7 @@ export const SslProxyingModal: React.FC = () => {
                 checked={draft.enabled}
                 onChange={(e) => void saveConfig({ ...draft, enabled: e.target.checked })}
               />
-              <span>Enable SSL Proxying (Dynamic MITM)</span>
+              <span>{t.ssl.enableMitm}</span>
             </label>
 
             <label className={styles.toggleLabel}>
@@ -97,16 +98,18 @@ export const SslProxyingModal: React.FC = () => {
                 checked={draft.stripAltSvc}
                 onChange={(e) => void saveConfig({ ...draft, stripAltSvc: e.target.checked })}
               />
-              <span>Strip Alt-Svc (Force HTTP/2)</span>
+              <span>{t.ssl.stripAltSvc}</span>
             </label>
           </div>
 
           <Tabs
             items={[
-              { id: "include", label: `Include Locations (${draft.includeRules.length})` },
+              { id: "include", label: t.ssl.tabInclude(draft.includeRules.length) },
               {
                 id: "exclude",
-                label: `Exclude & Pinned (${draft.excludeRules.length + draft.autoBypassedPinnedHosts.length})`,
+                label: t.ssl.tabExclude(
+                  draft.excludeRules.length + draft.autoBypassedPinnedHosts.length,
+                ),
               },
             ]}
             activeId={tab}
@@ -116,29 +119,27 @@ export const SslProxyingModal: React.FC = () => {
           <div className={styles.rowBetween}>
             <Input
               compact
-              placeholder="Host glob, e.g. *.api.internal"
+              placeholder={t.ssl.hostPlaceholder}
               value={newHost}
               onChange={(e) => setNewHost(e.target.value)}
               style={{ flex: 1 }}
             />
             <Input
               compact
-              placeholder="Port or *"
+              placeholder={t.ssl.portPlaceholder}
               value={newPort}
               onChange={(e) => setNewPort(e.target.value)}
               style={{ width: 92 }}
             />
             <Button size="small" variant="primary" onClick={() => void addLocation()}>
-              Add
+              {t.common.add}
             </Button>
           </div>
 
           <div className={styles.listBox}>
             {rules.length === 0 ? (
               <div className={styles.listItem}>
-                <span style={{ color: "var(--och-text-faint)" }}>
-                  No {tab} locations configured.
-                </span>
+                <span style={{ color: "var(--och-text-faint)" }}>{t.ssl.noRules(tab)}</span>
               </div>
             ) : (
               rules.map((item, idx) => (
@@ -151,7 +152,7 @@ export const SslProxyingModal: React.FC = () => {
                     variant="ghost"
                     onClick={() => void removeLocation(tab, idx)}
                   >
-                    Remove
+                    {t.common.remove}
                   </Button>
                 </div>
               ))
@@ -161,14 +162,12 @@ export const SslProxyingModal: React.FC = () => {
           {tab === "exclude" ? (
             <div className={styles.section}>
               <strong style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-                Auto-Bypassed Pinned Hosts (Adaptive Circuit Breaker)
+                {t.ssl.pinnedTitle}
               </strong>
               <div className={styles.listBox}>
                 {draft.autoBypassedPinnedHosts.length === 0 ? (
                   <div className={styles.listItem}>
-                    <span style={{ color: "var(--och-text-faint)" }}>
-                      No hosts currently pinned.
-                    </span>
+                    <span style={{ color: "var(--och-text-faint)" }}>{t.ssl.noPinned}</span>
                   </div>
                 ) : (
                   draft.autoBypassedPinnedHosts.map((pin) => (
@@ -177,13 +176,13 @@ export const SslProxyingModal: React.FC = () => {
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <span className="mono">{pin.host}</span>
                           <span className={styles.pinnedTag}>
-                            Pinned ({pin.consecutiveFailures} failures)
+                            {t.ssl.pinnedTag(pin.consecutiveFailures)}
                           </span>
                         </div>
                         <span style={{ color: "var(--och-text-secondary)" }}>{pin.lastError}</span>
                       </div>
                       <Button size="small" onClick={() => void unpinHost(pin.host)}>
-                        Unpin
+                        {t.ssl.unpin}
                       </Button>
                     </div>
                   ))

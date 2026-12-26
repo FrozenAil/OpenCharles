@@ -11,7 +11,20 @@
 }
 
 .toolbarMacInset {
-  padding-left: 72px;
+  padding-left: 78px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 4px 0 0;
+  font-size: var(--och-fs-xs);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--och-text-primary);
+  white-space: nowrap;
+  -webkit-app-region: drag;
 }
 
 .group {
@@ -26,7 +39,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -35,6 +48,13 @@
 
 .chipsGroup::-webkit-scrollbar {
   display: none;
+}
+
+.dragSpacer {
+  flex: 1 1 24px;
+  min-width: 24px;
+  align-self: stretch;
+  -webkit-app-region: drag;
 }
 
 .divider {
@@ -147,4 +167,89 @@
 .searchTrigger:hover {
   background: var(--och-bg-hover);
   color: var(--och-text-primary);
+}
+
+.langToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-control);
+  background: var(--och-bg-island);
+  color: var(--och-text-secondary);
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.langToggle:hover {
+  background: var(--och-bg-hover);
+  color: var(--och-text-primary);
+}
+
+.proxyDesc {
+  margin: 0;
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-secondary);
+  line-height: 1.45;
+}
+
+.proxyWarning {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--och-status-4xx);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+  font-size: var(--och-fs-xs);
+  line-height: 1.4;
+}
+
+.upstreamSection {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--och-border-hairline);
+}
+
+.upstreamLabel {
+  font-size: var(--och-fs-xs);
+  font-weight: 600;
+  color: var(--och-text-primary);
+}
+
+.upstreamRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.upstreamInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--och-border-control);
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+}
+
+.upstreamOk {
+  font-size: var(--och-fs-xs);
+  color: var(--och-status-2xx);
+}
+
+.upstreamHint {
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-faint);
 }

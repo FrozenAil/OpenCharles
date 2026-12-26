@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { ThrottleConfigDto, ThrottlePresetDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { Dialog } from "../../ui/Dialog";
@@ -61,6 +61,7 @@ const PRESETS: PresetSpec[] = [
 ];
 
 export const ThrottleModal: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const closeModal = useSessionStore((s) => s.closeModal);
   const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
@@ -127,16 +128,24 @@ export const ThrottleModal: React.FC = () => {
     setHostInput("");
   };
 
+  const presetLabels: Record<ThrottlePresetDto, string> = {
+    threeG: t.throttle.presetThreeG,
+    slowFourG: t.throttle.presetSlowFourG,
+    fastFourG: t.throttle.presetFastFourG,
+    highLatency: t.throttle.presetHighLatency,
+    custom: t.throttle.presetCustom,
+  };
+
   return (
     <Dialog
       open={open}
-      title="Network Throttle Simulation"
+      title={t.throttle.title}
       width={560}
       onClose={closeModal}
       footer={
         <>
           <Button size="small" onClick={closeModal}>
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button
             size="small"
@@ -144,7 +153,7 @@ export const ThrottleModal: React.FC = () => {
             onClick={() => void handleSave()}
             data-testid="throttle-apply-btn"
           >
-            Apply Throttle
+            {t.throttle.applyBtn}
           </Button>
         </>
       }
@@ -159,13 +168,13 @@ export const ThrottleModal: React.FC = () => {
                 onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
                 data-testid="throttle-enable-checkbox"
               />
-              <strong>Enable Bandwidth & Latency Throttling</strong>
+              <strong>{t.throttle.enableLabel}</strong>
             </label>
             <Chip
               tone={cfg.enabled ? "warn" : "neutral"}
               onClick={() => setCfg({ ...cfg, enabled: false })}
             >
-              {cfg.enabled ? "Active" : "Off"}
+              {cfg.enabled ? t.throttle.active : t.throttle.off}
             </Chip>
           </div>
 
@@ -175,7 +184,7 @@ export const ThrottleModal: React.FC = () => {
               active={!cfg.enabled}
               onClick={() => setCfg({ ...cfg, enabled: false })}
             >
-              Off
+              {t.throttle.off}
             </Chip>
             {PRESETS.map((p) => (
               <Chip
@@ -185,14 +194,14 @@ export const ThrottleModal: React.FC = () => {
                 onClick={() => selectPreset(p)}
                 data-testid={`throttle-preset-${p.id}`}
               >
-                {p.label}
+                {presetLabels[p.id]}
               </Chip>
             ))}
           </div>
 
           <div className={styles.grid}>
             <label className={styles.field}>
-              <span>Downlink (kbps, blank = unlimited)</span>
+              <span>{t.throttle.downlinkLabel}</span>
               <Input
                 compact
                 value={
@@ -214,7 +223,7 @@ export const ThrottleModal: React.FC = () => {
               />
             </label>
             <label className={styles.field}>
-              <span>Uplink (kbps, blank = unlimited)</span>
+              <span>{t.throttle.uplinkLabel}</span>
               <Input
                 compact
                 value={
@@ -236,7 +245,7 @@ export const ThrottleModal: React.FC = () => {
               />
             </label>
             <label className={styles.field}>
-              <span>Base RTT Latency (ms)</span>
+              <span>{t.throttle.latencyLabel}</span>
               <Input
                 compact
                 value={String(cfg.defaultProfile.latencyMs)}
@@ -253,7 +262,7 @@ export const ThrottleModal: React.FC = () => {
               />
             </label>
             <label className={styles.field}>
-              <span>Jitter (±ms)</span>
+              <span>{t.throttle.jitterLabel}</span>
               <Input
                 compact
                 value={String(cfg.defaultProfile.jitterMs)}
@@ -278,15 +287,13 @@ export const ThrottleModal: React.FC = () => {
                 checked={cfg.onlySelectedHosts}
                 onChange={(e) => setCfg({ ...cfg, onlySelectedHosts: e.target.checked })}
               />
-              <span>
-                Only throttle selected hosts (unmatched hosts stay on zero-copy fast path)
-              </span>
+              <span>{t.throttle.onlySelectedHosts}</span>
             </label>
             <div className={styles.inlineAdd}>
               <Input
                 compact
                 value={hostInput}
-                placeholder="*.internal or api.example.com"
+                placeholder={t.throttle.hostPlaceholder}
                 onChange={(e) => setHostInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -296,7 +303,7 @@ export const ThrottleModal: React.FC = () => {
                 style={{ flex: 1 }}
               />
               <Button size="small" onClick={addHost}>
-                Add Host
+                {t.throttle.addHost}
               </Button>
             </div>
             {cfg.selectedHosts.map((h, i) => (
@@ -315,16 +322,13 @@ export const ThrottleModal: React.FC = () => {
                     })
                   }
                 >
-                  Remove
+                  {t.common.remove}
                 </Button>
               </div>
             ))}
           </div>
 
-          <p className={styles.note}>
-            User-space TCP throttling simulates shared GCRA TokenBucket bandwidth, RTT latency, and
-            jitter without corrupting TLS MACs via artificial byte drops.
-          </p>
+          <p className={styles.note}>{t.throttle.note}</p>
         </div>
       ) : null}
     </Dialog>

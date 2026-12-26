@@ -4,6 +4,7 @@ use tauri_specta::Event;
 
 use crate::dto::HostStatusDto;
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum OchEvent {

@@ -6,7 +6,7 @@ import { setContextKey } from "../../platform/context";
 import { copyText, ipc } from "../../platform/ipc";
 import { formatBytes } from "../../platform/formatters";
 import type { FlowRow, HostTreeNodeView } from "../../platform/ochvDecoder";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -17,6 +17,7 @@ import {
   IconUnlock,
 } from "../../ui/icons";
 import { Menu, type MenuEntry } from "../../ui/Menu";
+import { EmptyCaptureGuide } from "./EmptyCaptureGuide";
 import styles from "./navigator.module.css";
 
 type TreeItem =
@@ -26,6 +27,7 @@ type TreeItem =
   | { kind: "flow"; id: string; row: FlowRow; depth: number };
 
 export const StructureTree: React.FC = () => {
+  const { t } = useI18n();
   const snapshot = useSessionStore((s) => s.snapshot);
   const compact = useSessionStore((s) => s.compact);
   const selectedFlowId = useSessionStore((s) => s.selectedFlowId);
@@ -64,7 +66,7 @@ export const StructureTree: React.FC = () => {
       out.push({
         kind: "section",
         id: "sec-focused",
-        label: "Focused Hosts",
+        label: t.navigator.focusedHosts,
         count: focused.length,
       });
       for (const node of focused) {
@@ -96,7 +98,7 @@ export const StructureTree: React.FC = () => {
       out.push({
         kind: "section",
         id: "sec-all",
-        label: "All Hosts",
+        label: t.navigator.allHosts,
         count: snapshot.hostTree.length,
       });
       for (const node of snapshot.hostTree) {
@@ -119,6 +121,8 @@ export const StructureTree: React.FC = () => {
     expandedHosts,
     otherExpanded,
     layoutMode,
+    t.navigator.allHosts,
+    t.navigator.focusedHosts,
   ]);
 
   const rowHeight = compact ? 22 : 24;
@@ -138,50 +142,58 @@ export const StructureTree: React.FC = () => {
   const menuItems: MenuEntry[] = [
     {
       id: "focus",
-      label: menuState.focused ? "Unfocus Host" : "Focus Host",
+      label: menuState.focused ? t.navigator.ctxUnfocusHost : t.navigator.ctxFocusHost,
       onSelect: () => {
         void toggleFocusHost(menuState.host);
       },
     },
     {
       id: "ssl-on",
-      label: "Enable SSL Proxying",
+      label: t.navigator.ctxEnableSsl,
       onSelect: () => {
         void ipc.sslProxyingQuickToggleHost(menuState.host, null, true).then(async () => {
           await refreshHostMetadata();
-          showToast(`SSL Proxying enabled for ${menuState.host}`);
+          showToast(t.toasts.sslEnabledHost(menuState.host));
         });
       },
     },
     {
       id: "ssl-off",
-      label: "Disable SSL Proxying",
+      label: t.navigator.ctxDisableSsl,
       onSelect: () => {
         void ipc.sslProxyingQuickToggleHost(menuState.host, null, false).then(async () => {
           await refreshHostMetadata();
-          showToast(`SSL Proxying disabled for ${menuState.host}`);
+          showToast(t.toasts.sslDisabledHost(menuState.host));
         });
       },
     },
     { id: "sep-1", separator: true },
     {
       id: "map-local",
-      label: "Map Local…",
+      label: t.navigator.ctxMapLocal,
       onSelect: () => executeAction("tools.mapLocal"),
     },
     {
       id: "map-remote",
-      label: "Map Remote…",
+      label: t.navigator.ctxMapRemote,
       onSelect: () => executeAction("tools.mapRemote"),
     },
     {
       id: "copy-host",
-      label: "Copy Host",
+      label: t.navigator.ctxCopyHost,
       onSelect: () => {
-        void copyText(menuState.host).then(() => showToast(`Copied ${menuState.host}`));
+        void copyText(menuState.host).then(() => showToast(t.toasts.copied(menuState.host)));
       },
     },
   ];
+
+  if (snapshot.totalFlows === 0) {
+    return (
+      <div className={styles.scrollArea} data-testid="structure-tree">
+        <EmptyCaptureGuide />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -229,8 +241,10 @@ export const StructureTree: React.FC = () => {
               >
                 {item.expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
                 <IconFolder size={12} />
-                <span>Other Hosts</span>
-                <span className={styles.treeCount}>{item.count.toLocaleString()} flows</span>
+                <span>{t.navigator.otherHosts}</span>
+                <span className={styles.treeCount}>
+                  {t.navigator.flowsSuffix(item.count.toLocaleString())}
+                </span>
               </div>
             );
           }
@@ -285,7 +299,9 @@ export const StructureTree: React.FC = () => {
                   <span style={{ color: "var(--och-text-faint)" }}>:{item.node.port}</span>
                 ) : null}
                 {item.node.errorCount > 0 ? (
-                  <span className={styles.treeErr}>({item.node.errorCount} err)</span>
+                  <span className={styles.treeErr}>
+                    {t.navigator.errSuffix(item.node.errorCount)}
+                  </span>
                 ) : null}
                 <span className={styles.treeCount}>
                   {item.node.flowCount.toLocaleString()} · {formatBytes(item.node.totalBytes)}

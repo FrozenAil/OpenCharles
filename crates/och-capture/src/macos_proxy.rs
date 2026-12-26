@@ -113,6 +113,109 @@ pub fn build_macos_set_proxy_commands(
     cmds
 }
 
+/// Parses `scutil --proxy` output (read-only) and returns an active external proxy URL
+/// (`http://host:port` or `socks5://host:port`), ignoring `ignore_listen_addr` if it matches.
+pub fn parse_scutil_proxy_output(
+    stdout: &str,
+    ignore_listen_addr: Option<std::net::SocketAddr>,
+) -> Option<String> {
+    let mut http_enable = false;
+    let mut http_host = String::new();
+    let mut http_port: u16 = 0;
+
+    let mut https_enable = false;
+    let mut https_host = String::new();
+    let mut https_port: u16 = 0;
+
+    let mut socks_enable = false;
+    let mut socks_host = String::new();
+    let mut socks_port: u16 = 0;
+
+    for line in stdout.lines() {
+        let Some((raw_key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        match key {
+            "HTTPEnable" => http_enable = val == "1" || val.eq_ignore_ascii_case("yes"),
+            "HTTPProxy" => http_host = val.to_string(),
+            "HTTPPort" => http_port = val.parse::<u16>().unwrap_or(0),
+            "HTTPSEnable" => https_enable = val == "1" || val.eq_ignore_ascii_case("yes"),
+            "HTTPSProxy" => https_host = val.to_string(),
+            "HTTPSPort" => https_port = val.parse::<u16>().unwrap_or(0),
+            "SOCKSEnable" => socks_enable = val == "1" || val.eq_ignore_ascii_case("yes"),
+            "SOCKSProxy" => socks_host = val.to_string(),
+            "SOCKSPort" => socks_port = val.parse::<u16>().unwrap_or(0),
+            _ => {}
+        }
+    }
+
+    let matches_ignored = |host: &str, port: u16| -> bool {
+        let Some(ignore) = ignore_listen_addr else {
+            return false;
+        };
+        if port != ignore.port() {
+            return false;
+        }
+        let h = host
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host.trim());
+        let ignore_ip = ignore.ip();
+        let is_loopback_host = h.eq_ignore_ascii_case("localhost")
+            || h.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if ignore_ip.is_unspecified() && is_loopback_host {
+            return true;
+        }
+        if ignore_ip.is_loopback() && is_loopback_host {
+            return true;
+        }
+        h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip == ignore_ip)
+    };
+
+    let format_endpoint = |scheme: &str, host: &str, port: u16| -> String {
+        let h = host.trim();
+        if h.contains(':') && !h.starts_with('[') {
+            format!("{scheme}://[{h}]:{port}")
+        } else {
+            format!("{scheme}://{h}:{port}")
+        }
+    };
+
+    if http_enable && !http_host.is_empty() && http_port > 0 && !matches_ignored(&http_host, http_port)
+    {
+        return Some(format_endpoint("http", &http_host, http_port));
+    }
+    if https_enable
+        && !https_host.is_empty()
+        && https_port > 0
+        && !matches_ignored(&https_host, https_port)
+    {
+        return Some(format_endpoint("http", &https_host, https_port));
+    }
+    if socks_enable
+        && !socks_host.is_empty()
+        && socks_port > 0
+        && !matches_ignored(&socks_host, socks_port)
+    {
+        return Some(format_endpoint("socks5", &socks_host, socks_port));
+    }
+    None
+}
+
+/// Runs read-only `scutil --proxy` via [`CommandRunner`] to detect an active external OS proxy.
+pub fn detect_macos_external_proxy<R: CommandRunner>(
+    runner: &R,
+    ignore_listen_addr: Option<std::net::SocketAddr>,
+) -> Option<String> {
+    let stdout = runner.run("scutil", &["--proxy".to_string()]).ok()?;
+    parse_scutil_proxy_output(&stdout, ignore_listen_addr)
+}
+
 /// Constructs exact `networksetup` argv vectors that faithfully restore a [`SystemProxySnapshot`].
 pub fn build_macos_restore_commands(snapshot: &SystemProxySnapshot) -> Vec<Vec<String>> {
     let mut cmds = Vec::new();

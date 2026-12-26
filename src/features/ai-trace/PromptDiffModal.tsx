@@ -2,13 +2,14 @@ import clsx from "clsx";
 import React, { useEffect, useState } from "react";
 import type { AiPromptDiffDto, AiTraceDetailDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { CodeDiffViewer } from "../../ui/CodeDiffViewer";
 import { Dialog } from "../../ui/Dialog";
 import styles from "./aiTrace.module.css";
 
 export const PromptDiffModal: React.FC = () => {
+  const { t } = useI18n();
   const activeModal = useSessionStore((s) => s.activeModal);
   const targetFlowId = useSessionStore((s) => s.promptDiffTargetFlowId);
   const initialBaseId = useSessionStore((s) => s.promptDiffBaseFlowId);
@@ -80,29 +81,31 @@ export const PromptDiffModal: React.FC = () => {
   return (
     <Dialog
       open={open}
-      title={`Prompt Cache Diff — Flow #${targetFlowId ?? ""}`}
+      title={t.ai.diffTitle(targetFlowId ?? "")}
       width={1020}
       height="78vh"
       onClose={closeModal}
-      footer={<Button onClick={closeModal}>Close</Button>}
+      footer={<Button onClick={closeModal}>{t.common.close}</Button>}
     >
       <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
         <div className={styles.diffControls}>
-          <label htmlFor="diff-base-select">Base Request:</label>
+          <label htmlFor="diff-base-select">{t.ai.diffBaseLabel}</label>
           <select
             id="diff-base-select"
             value={baseId ?? ""}
             onChange={(e) => setBaseId(e.target.value ? Number(e.target.value) : null)}
           >
             {allTraces
-              .filter((t) => t.flowId !== targetFlowId)
-              .map((t) => (
-                <option key={t.flowId} value={t.flowId}>
-                  Flow #{t.flowId} — {t.provider} ({t.model ?? "unknown"})
+              .filter((tr) => tr.flowId !== targetFlowId)
+              .map((tr) => (
+                <option key={tr.flowId} value={tr.flowId}>
+                  #{tr.flowId} — {tr.provider} ({tr.model ?? t.common.unknown})
                 </option>
               ))}
           </select>
-          <span style={{ color: "var(--och-text-secondary)" }}>vs Target Flow #{targetFlowId}</span>
+          <span style={{ color: "var(--och-text-secondary)" }}>
+            {t.ai.diffVsTarget(targetFlowId ?? "")}
+          </span>
         </div>
 
         {error ? (
@@ -126,7 +129,7 @@ export const PromptDiffModal: React.FC = () => {
           </>
         ) : (
           <div className={styles.emptyPane}>
-            <span>Capture at least two AI requests to compare prompt prefixes.</span>
+            <span>{t.ai.diffEmpty}</span>
           </div>
         )}
       </div>

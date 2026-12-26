@@ -22,6 +22,8 @@ async fn desktop_state_ochv_blob_protocol_range_and_csp_smoke() {
     assert_eq!(status.daemon_mode, "embedded");
     assert!(status.attached_pid.is_none());
     assert!(!status.system_proxy_enabled);
+    assert!(status.upstream_proxy_url.is_none());
+    assert!(status.detected_system_proxy.is_none());
 
     // Seed a flow with a >4 KiB body so it lands in L3 CAS storage for Range testing.
     let payload = "hello-opencharles-blob-".repeat(300); // ~6.9 KiB

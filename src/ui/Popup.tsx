@@ -49,7 +49,12 @@ export const Popup: React.FC<PopupProps> = ({
   }
 
   return (
-    <div ref={ref} className={styles.popupSurface} style={{ top, right, left, width }}>
+    <div
+      ref={ref}
+      className={styles.popupSurface}
+      style={{ top, right, left, width }}
+      data-tauri-drag-region="false"
+    >
       {children}
     </div>
   );

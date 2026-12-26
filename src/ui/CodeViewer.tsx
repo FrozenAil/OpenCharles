@@ -119,6 +119,8 @@ export interface ChunkPaginationProps {
   limit: number;
   capturedSize: number;
   onOffsetChange: (nextOffset: number) => void;
+  prevLabel?: string;
+  nextLabel?: string;
 }
 
 export interface CodeViewerProps {
@@ -256,14 +258,14 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
               disabled={chunked.offset <= 0}
               onClick={() => chunked.onOffsetChange(Math.max(0, chunked.offset - chunked.limit))}
             >
-              Prev 64 KB
+              {chunked.prevLabel ?? "Prev 64 KB"}
             </Button>
             <Button
               size="small"
               disabled={chunked.offset + chunked.limit >= chunked.capturedSize}
               onClick={() => chunked.onOffsetChange(chunked.offset + chunked.limit)}
             >
-              Next 64 KB
+              {chunked.nextLabel ?? "Next 64 KB"}
             </Button>
           </div>
         </div>

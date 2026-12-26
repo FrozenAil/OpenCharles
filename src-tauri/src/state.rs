@@ -108,8 +108,12 @@ impl DesktopHostState {
         })
         .await?;
         let bound_addr = host.listen_addr();
-        let proxy_capture =
-            DesktopProxyCaptureManager::new(ProxyCaptureMode::DryRun, bound_addr, data_dir.clone());
+        let proxy_capture = DesktopProxyCaptureManager::new(
+            ProxyCaptureMode::DryRun,
+            bound_addr,
+            data_dir.clone(),
+        )
+        .with_os_probe(false);
 
         Ok(Self {
             backend: HostBackend::Embedded(Arc::new(RwLock::new(Some(host)))),
@@ -216,10 +220,17 @@ impl DesktopHostState {
                 };
                 let rules = host.list_rules();
                 let mcp_addr = host.mcp_http_addr();
+                let listen_sock = host.listen_addr();
+                let detected_system_proxy = self
+                    .proxy_capture
+                    .lock()
+                    .detected_external_proxy(listen_sock);
                 Ok(build_host_status_dto(
-                    host.listen_addr().to_string(),
+                    listen_sock.to_string(),
                     host.is_recording(),
                     host.allow_lan(),
+                    host.upstream_proxy_url(),
+                    detected_system_proxy,
                     &proxy_st,
                     &rules,
                     host.breakpoints().pending_count() as u32,
@@ -238,6 +249,17 @@ impl DesktopHostState {
                     .and_then(|v| v.as_str())
                     .unwrap_or_else(|| client.proxy_addr())
                     .to_string();
+                let listen_sock = listen_addr
+                    .parse::<SocketAddr>()
+                    .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8888)));
+                let detected_system_proxy = self
+                    .proxy_capture
+                    .lock()
+                    .detected_external_proxy(listen_sock);
+                let upstream_proxy_url = val
+                    .get("upstream_proxy_url")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
                 let recording = val
                     .get("recording")
                     .and_then(|v| v.as_bool())
@@ -269,6 +291,8 @@ impl DesktopHostState {
                     listen_addr,
                     recording,
                     allow_lan,
+                    upstream_proxy_url,
+                    detected_system_proxy,
                     &proxy_st,
                     &rules,
                     pending_bp,
@@ -346,6 +370,8 @@ fn build_host_status_dto(
     listen_addr: String,
     recording: bool,
     allow_lan: bool,
+    upstream_proxy_url: Option<String>,
+    detected_system_proxy: Option<String>,
     proxy_st: &och_host::SystemProxyStatus,
     rules: &RuleSetConfig,
     pending_breakpoints_count: u32,
@@ -388,6 +414,8 @@ fn build_host_status_dto(
         listen_addr,
         recording,
         allow_lan,
+        upstream_proxy_url,
+        detected_system_proxy,
         system_proxy_enabled: proxy_st.enabled,
         system_proxy_mode: match proxy_st.mode {
             ProxyCaptureMode::DryRun => "dry_run".to_string(),

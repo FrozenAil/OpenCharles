@@ -232,6 +232,7 @@ async fn breakpoint_edit_timeout_overflow_sse_and_prefixed_body() {
             process_resolver: None,
             proto_service: Some(Arc::new(ProtoService::default())),
             frame_store: Some(Arc::clone(&frame_store)),
+            upstream_proxy_handle: None,
         },
     )
     .await
@@ -478,6 +479,7 @@ async fn websocket_upgrade_echo_pairing_routes_and_h2_trailers_capture() {
             process_resolver: None,
             proto_service: Some(Arc::new(ProtoService::default())),
             frame_store: Some(Arc::clone(&frame_store)),
+            upstream_proxy_handle: None,
         },
     )
     .await
@@ -659,6 +661,7 @@ async fn websocket_upgrade_echo_pairing_routes_and_h2_trailers_capture() {
             process_resolver: None,
             proto_service: Some(Arc::new(ProtoService::default())),
             frame_store: Some(Arc::new(StreamFrameStore::open(mitm_dir.path()).unwrap())),
+            upstream_proxy_handle: None,
         },
     )
     .await

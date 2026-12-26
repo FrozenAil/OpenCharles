@@ -14,7 +14,7 @@ import {
 import { buildCasBlobUrl, buildFlowBlobUrl, isTauriRuntime } from "../../platform/blobUrl";
 import { getMediaPreviewUrl, ipc, readBlobSlice } from "../../platform/ipc";
 import { formatJsonAsync, parseSseAsync, type SseFrameItem } from "../../platform/payloadClient";
-import { useSessionStore, type InspectorTabId } from "../../platform/sessionStore";
+import { useI18n, useSessionStore, type InspectorTabId } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { IconBolt, IconCompose, IconCopy, IconRepeat } from "../../ui/icons";
@@ -74,6 +74,7 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
   redacted,
   onCopied,
 }) => {
+  const { t } = useI18n();
   const isLarge = rawSize > LARGE_BODY_THRESHOLD;
   const mediaKind = part === "response" ? isMediaMime(contentType) : null;
   const mediaUrl = mediaKind
@@ -216,7 +217,7 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
   if (rawSize === 0 && !loading && text.length === 0) {
     return (
       <div className={styles.emptyPane}>
-        <span>Empty {part} body</span>
+        <span>{t.inspector.emptyBody(part)}</span>
       </div>
     );
   }
@@ -225,28 +226,28 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
     <div className={styles.content}>
       <div className={styles.subBar}>
         <Chip active={mode === "pretty"} onClick={() => setMode("pretty")}>
-          Pretty
+          {t.inspector.modePretty}
         </Chip>
         {isJson && !isLarge ? (
           <Chip active={mode === "tree"} onClick={() => setMode("tree")}>
-            Tree
+            {t.inspector.modeTree}
           </Chip>
         ) : null}
         {isSse ? (
           <Chip active={mode === "sse"} onClick={() => setMode("sse")}>
-            SSE Events ({sseFrames.length})
+            {t.inspector.modeSse(sseFrames.length)}
           </Chip>
         ) : null}
         {isForm ? (
           <Chip active={mode === "form"} onClick={() => setMode("form")}>
-            Form
+            {t.inspector.modeForm}
           </Chip>
         ) : null}
         <Chip active={mode === "raw"} onClick={() => setMode("raw")}>
-          Raw
+          {t.inspector.modeRaw}
         </Chip>
         <Chip active={mode === "hex"} onClick={() => setMode("hex")}>
-          Hex
+          {t.inspector.modeHex}
         </Chip>
         <span
           className="tabular"
@@ -256,22 +257,30 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
             color: "var(--och-text-secondary)",
           }}
         >
-          {loading ? "Loading…" : formatBytes(rawSize)}
+          {loading ? t.common.loading : formatBytes(rawSize)}
         </span>
       </div>
 
       <div className={styles.bodyFill}>
         {truncated ? (
           <div className={styles.truncatedBanner}>
-            Stream exceeded 32 MB storage cap (total transferred: {formatBytes(rawSize)}).
-            Inspecting captured prefix.
+            {t.inspector.truncatedBanner(formatBytes(rawSize))}
           </div>
         ) : null}
 
         {mode === "tree" && isJson && !isLarge ? (
-          <JsonTree jsonText={text} onCopied={onCopied} />
+          <JsonTree
+            jsonText={text}
+            onCopied={onCopied}
+            searchPlaceholder={t.inspector.jsonSearchPlaceholder}
+            collapseAllLabel={t.inspector.jsonCollapseAll}
+            formatNodesCount={t.inspector.jsonNodes}
+            formatInvalidError={t.inspector.jsonInvalid}
+          />
         ) : mode === "hex" ? (
-          <Suspense fallback={<div className={styles.emptyPane}>Loading Hex viewer…</div>}>
+          <Suspense
+            fallback={<div className={styles.emptyPane}>{t.inspector.loadingHexViewer}</div>}
+          >
             <LazyHexViewer bytes={bytes} baseOffset={offset} />
           </Suspense>
         ) : mode === "form" && isForm ? (
@@ -300,7 +309,9 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
             ))}
           </div>
         ) : (
-          <Suspense fallback={<div className={styles.emptyPane}>Loading Code editor…</div>}>
+          <Suspense
+            fallback={<div className={styles.emptyPane}>{t.inspector.loadingCodeEditor}</div>}
+          >
             <LazyCodeViewer
               value={mode === "pretty" && !isLarge ? prettyText : text}
               language={detectCodeLanguage(contentType)}
@@ -308,11 +319,13 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
               chunked={
                 isLarge || truncated
                   ? {
-                      bannerText: `Large payload (${formatBytes(rawSize)}) — Chunked 64 KB window active (AST parsing disabled)`,
+                      bannerText: t.inspector.chunkedBanner(formatBytes(rawSize)),
                       offset,
                       limit: CHUNK_LIMIT,
                       capturedSize,
                       onOffsetChange: setOffset,
+                      prevLabel: t.inspector.prevChunk,
+                      nextLabel: t.inspector.nextChunk,
                     }
                   : undefined
               }
@@ -325,6 +338,7 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
 };
 
 const HeadersTable: React.FC<{ headers: HeaderPairDto[] }> = ({ headers }) => {
+  const { t } = useI18n();
   const [filter, setFilter] = useState("");
   const shown = headers.filter(
     (h) =>
@@ -337,7 +351,7 @@ const HeadersTable: React.FC<{ headers: HeaderPairDto[] }> = ({ headers }) => {
       <div className={styles.subBar}>
         <Input
           compact
-          placeholder="Filter headers…"
+          placeholder={t.inspector.filterHeadersPlaceholder}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           style={{ width: 220 }}
@@ -346,7 +360,7 @@ const HeadersTable: React.FC<{ headers: HeaderPairDto[] }> = ({ headers }) => {
           className="tabular"
           style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}
         >
-          {shown.length} / {headers.length} headers (original casing preserved)
+          {t.inspector.headersCasingNote(shown.length, headers.length)}
         </span>
       </div>
       <div className={styles.scrollPad}>
@@ -370,6 +384,7 @@ export interface InspectorPaneProps {
 }
 
 export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => {
+  const { t } = useI18n();
   const selectedFlowId = useSessionStore((s) => s.selectedFlowId);
   const selectedFlowRow = useSessionStore((s) => s.selectedFlowRow);
   const activeTab = useSessionStore((s) => s.activeInspectorTab);
@@ -419,15 +434,12 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
 
   if (selectedFlowId === null || !selectedFlowRow) {
     return (
-      <section className={styles.pane} aria-label="Flow inspector">
+      <section className={styles.pane} aria-label={t.inspector.paneAria}>
         <div className={styles.emptyPane}>
           <span style={{ fontWeight: 600, color: "var(--och-text-primary)" }}>
-            Select a flow to inspect
+            {t.inspector.emptyTitle}
           </span>
-          <span style={{ fontSize: "var(--och-fs-xs)" }}>
-            Click any row in Structure or Sequence to view Headers, Body, Timing, TLS/JA3, or AI
-            Trace.
-          </span>
+          <span style={{ fontSize: "var(--och-fs-xs)" }}>{t.inspector.emptyDesc}</span>
         </div>
       </section>
     );
@@ -435,20 +447,20 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
 
   const isAi = Boolean(selectedFlowRow.isAi || detail?.aiProvider);
   const tabs: TabItem<InspectorTabId>[] = [
-    { id: "overview", label: "Overview" },
-    { id: "request", label: "Request" },
-    { id: "response", label: "Response" },
+    { id: "overview", label: t.inspector.tabOverview },
+    { id: "request", label: t.inspector.tabRequest },
+    { id: "response", label: t.inspector.tabResponse },
     ...(selectedFlowRow.isGrpc
-      ? [{ id: "grpc" as InspectorTabId, label: "gRPC", badge: "Proto" }]
+      ? [{ id: "grpc" as InspectorTabId, label: t.inspector.tabGrpc, badge: t.grpc.tierProto }]
       : []),
     ...(selectedFlowRow.isWebSocket
-      ? [{ id: "ws-frames" as InspectorTabId, label: "WS Frames" }]
+      ? [{ id: "ws-frames" as InspectorTabId, label: t.inspector.tabWsFrames }]
       : []),
-    { id: "timing", label: "Timing" },
-    { id: "tls", label: "TLS" },
+    { id: "timing", label: t.inspector.tabTiming },
+    { id: "tls", label: t.inspector.tabTls },
     {
       id: "ai-trace",
-      label: "✦ AI Trace",
+      label: t.inspector.tabAiTrace,
       badge: isAi ? (selectedFlowRow.aiModel ?? "AI") : undefined,
       isAi,
     },
@@ -472,7 +484,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
     null;
 
   return (
-    <section className={styles.pane} aria-label="Flow inspector" data-testid="inspector-pane">
+    <section className={styles.pane} aria-label={t.inspector.paneAria} data-testid="inspector-pane">
       <div className={styles.summaryBar}>
         <Chip tone={statusBucket === "2xx" ? "ok" : statusBucket === "5xx" ? "error" : "neutral"}>
           {selectedFlowRow.method}
@@ -503,17 +515,29 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
           </Chip>
         ) : null}
         <div className={styles.summaryActions}>
-          <Button size="small" onClick={() => executeAction("flow.repeat")} title="Repeat request">
+          <Button
+            size="small"
+            onClick={() => executeAction("flow.repeat")}
+            title={t.inspector.repeatTitle}
+          >
             <IconRepeat size={11} />
-            <span>Repeat</span>
+            <span>{t.inspector.repeat}</span>
           </Button>
-          <Button size="small" onClick={() => executeAction("flow.compose")} title="Compose / Edit">
+          <Button
+            size="small"
+            onClick={() => executeAction("flow.compose")}
+            title={t.inspector.composeTitle}
+          >
             <IconCompose size={11} />
-            <span>Compose</span>
+            <span>{t.inspector.compose}</span>
           </Button>
-          <Button size="small" onClick={() => executeAction("flow.copyCurl")} title="Copy as cURL">
+          <Button
+            size="small"
+            onClick={() => executeAction("flow.copyCurl")}
+            title={t.inspector.curlTitle}
+          >
             <IconCopy size={11} />
-            <span>cURL</span>
+            <span>{t.inspector.curl}</span>
           </Button>
         </div>
       </div>
@@ -525,10 +549,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
           <div className={styles.scrollPad}>
             {selectedFlowRow.state === "tunneled" && !selectedFlowRow.mitm ? (
               <div className={styles.tunnelCard}>
-                <strong>Passthrough TLS Tunnel (Not Decrypted)</strong>
+                <strong>{t.inspector.tunnelCardTitle}</strong>
                 <span style={{ fontSize: "var(--och-fs-xs)" }}>
-                  Enable SSL Proxying for <code className="mono">{selectedFlowRow.host}</code> to
-                  inspect HTTP headers, payloads, and AI traces.
+                  {t.inspector.tunnelCardDesc(selectedFlowRow.host)}
                 </span>
                 <div>
                   <Button
@@ -543,65 +566,65 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                         )
                         .then(async () => {
                           await refreshHostMetadata();
-                          showToast(`Enabled SSL Proxying for ${selectedFlowRow.host}`);
+                          showToast(t.toasts.sslEnabledHost(selectedFlowRow.host));
                         });
                     }}
                   >
                     <IconBolt size={11} />
-                    <span>Enable SSL Proxying for {selectedFlowRow.host}</span>
+                    <span>{t.inspector.enableSslForHost(selectedFlowRow.host)}</span>
                   </Button>
                 </div>
               </div>
             ) : null}
 
-            <h3 className={styles.sectionTitle}>General</h3>
+            <h3 className={styles.sectionTitle}>{t.inspector.generalTitle}</h3>
             <table className={styles.kvTable}>
               <tbody>
                 <tr>
-                  <th>Flow ID</th>
+                  <th>{t.inspector.flowId}</th>
                   <td className="tabular">{selectedFlowRow.id}</td>
                 </tr>
                 <tr>
-                  <th>URL</th>
+                  <th>{t.inspector.url}</th>
                   <td>
                     {detail?.url ??
                       `${selectedFlowRow.scheme}://${selectedFlowRow.host}${selectedFlowRow.path}`}
                   </td>
                 </tr>
                 <tr>
-                  <th>HTTP Version</th>
+                  <th>{t.inspector.httpVersion}</th>
                   <td>{detail?.httpVersion ?? "HTTP/1.1"}</td>
                 </tr>
                 <tr>
-                  <th>Status</th>
+                  <th>{t.inspector.status}</th>
                   <td className="tabular">{selectedFlowRow.status ?? selectedFlowRow.state}</td>
                 </tr>
                 <tr>
-                  <th>Duration</th>
+                  <th>{t.inspector.duration}</th>
                   <td className="tabular">{formatDurationMs(totalMs)}</td>
                 </tr>
                 <tr>
-                  <th>Process</th>
+                  <th>{t.inspector.process}</th>
                   <td>
                     {detail?.process
                       ? `${detail.process.name} (PID ${detail.process.pid})`
-                      : "Unknown"}
+                      : t.common.unknown}
                   </td>
                 </tr>
                 {detail?.ruleBadge ? (
                   <tr>
-                    <th>Rule Hit</th>
+                    <th>{t.inspector.ruleHit}</th>
                     <td>{detail.ruleBadge}</td>
                   </tr>
                 ) : null}
                 {detail?.aiProvider ? (
                   <tr>
-                    <th>AI Protocol</th>
+                    <th>{t.inspector.aiProtocol}</th>
                     <td>{detail.aiProvider}</td>
                   </tr>
                 ) : null}
                 <tr>
-                  <th>Sizes (Req / Res)</th>
+                  <th>{t.inspector.sizesReqRes}</th>
                   <td className="tabular">
                     {formatBytes(selectedFlowRow.reqBytes)} /{" "}
                     {formatBytes(selectedFlowRow.resBytes)}
@@ -609,12 +632,12 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                 </tr>
                 {detail?.responseBody ? (
                   <tr>
-                    <th>L3 CAS Storage</th>
+                    <th>{t.inspector.casStorage}</th>
                     <td className="tabular">
-                      {detail.responseBody.hashHex} ({formatBytes(detail.responseBody.storedSize)}{" "}
-                      stored
+                      {detail.responseBody.hashHex} ({formatBytes(detail.responseBody.storedSize)}
+                      {t.inspector.storedSuffix}
                       {detail.responseBody.compressed ? ", zstd" : ""}
-                      {detail.responseBody.isInline ? ", inline L2" : ""})
+                      {detail.responseBody.isInline ? t.inspector.inlineL2 : ""})
                     </td>
                   </tr>
                 ) : null}
@@ -627,13 +650,13 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
           <div className={styles.content}>
             <div className={styles.subBar}>
               <Chip active={reqSubTab === "headers"} onClick={() => setReqSubTab("headers")}>
-                Headers ({detail?.requestHeaders.length ?? 0})
+                {t.inspector.headersCount(detail?.requestHeaders.length ?? 0)}
               </Chip>
               <Chip active={reqSubTab === "query"} onClick={() => setReqSubTab("query")}>
-                Query ({queryParams.length})
+                {t.inspector.queryCount(queryParams.length)}
               </Chip>
               <Chip active={reqSubTab === "body"} onClick={() => setReqSubTab("body")}>
-                Body ({formatBytes(selectedFlowRow.reqBytes)})
+                {t.inspector.bodySize(formatBytes(selectedFlowRow.reqBytes))}
               </Chip>
               <Chip
                 tone={redactedPreview ? "ok" : "neutral"}
@@ -641,7 +664,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                 onClick={() => setRedactedPreview(!redactedPreview)}
                 style={{ marginLeft: "auto" }}
               >
-                {redactedPreview ? "Redacted Preview: ON" : "Redacted Preview: OFF"}
+                {redactedPreview ? t.inspector.redactedOn : t.inspector.redactedOff}
               </Chip>
             </div>
             {reqSubTab === "headers" ? (
@@ -677,14 +700,16 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
           <div className={styles.content}>
             <div className={styles.subBar}>
               <Chip active={resSubTab === "body"} onClick={() => setResSubTab("body")}>
-                Body ({formatBytes(detail?.responseBody?.rawSize ?? selectedFlowRow.resBytes)})
+                {t.inspector.bodySize(
+                  formatBytes(detail?.responseBody?.rawSize ?? selectedFlowRow.resBytes),
+                )}
               </Chip>
               <Chip active={resSubTab === "headers"} onClick={() => setResSubTab("headers")}>
-                Headers ({detail?.responseHeaders.length ?? 0})
+                {t.inspector.headersCount(detail?.responseHeaders.length ?? 0)}
               </Chip>
               {(detail?.responseTrailers.length ?? 0) > 0 ? (
                 <Chip active={resSubTab === "trailers"} onClick={() => setResSubTab("trailers")}>
-                  Trailers ({detail?.responseTrailers.length ?? 0})
+                  {t.inspector.trailersCount(detail?.responseTrailers.length ?? 0)}
                 </Chip>
               ) : null}
               <Chip
@@ -694,7 +719,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                 style={{ marginLeft: "auto" }}
                 data-testid="redacted-preview-toggle"
               >
-                {redactedPreview ? "Redacted Preview: ON" : "Redacted Preview: OFF"}
+                {redactedPreview ? t.inspector.redactedOn : t.inspector.redactedOff}
               </Chip>
             </div>
             {resSubTab === "body" ? (
@@ -716,32 +741,32 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
         ) : null}
 
         {activeTab === "grpc" ? (
-          <Suspense fallback={<div className={styles.emptyPane}>Loading gRPC inspector…</div>}>
+          <Suspense fallback={<div className={styles.emptyPane}>{t.inspector.loadingGrpc}</div>}>
             <LazyGrpcView flowId={selectedFlowId} redacted={redactedPreview} />
           </Suspense>
         ) : null}
 
         {activeTab === "ws-frames" ? (
-          <Suspense fallback={<div className={styles.emptyPane}>Loading WebSocket frames…</div>}>
+          <Suspense fallback={<div className={styles.emptyPane}>{t.inspector.loadingWs}</div>}>
             <LazyWsFramesView flowId={selectedFlowId} redacted={redactedPreview} />
           </Suspense>
         ) : null}
 
         {activeTab === "timing" ? (
           <div className={styles.scrollPad}>
-            <h3 className={styles.sectionTitle}>Waterfall Breakdown</h3>
+            <h3 className={styles.sectionTitle}>{t.inspector.waterfallTitle}</h3>
             {[
-              { label: "DNS Lookup", ms: dnsMs, start: 0, cls: styles.wfDns },
-              { label: "TCP Connect", ms: tcpMs, start: dnsMs, cls: styles.wfTcp },
-              { label: "TLS Handshake", ms: tlsMs, start: dnsMs + tcpMs, cls: styles.wfTls },
+              { label: t.inspector.wfDns, ms: dnsMs, start: 0, cls: styles.wfDns },
+              { label: t.inspector.wfTcp, ms: tcpMs, start: dnsMs, cls: styles.wfTcp },
+              { label: t.inspector.wfTls, ms: tlsMs, start: dnsMs + tcpMs, cls: styles.wfTls },
               {
-                label: isAi ? "TTFT / Wait" : "TTFB (Wait)",
+                label: isAi ? t.inspector.wfTtft : t.inspector.wfTtfb,
                 ms: ttfbMs,
                 start: dnsMs + tcpMs + tlsMs,
                 cls: styles.wfTtfb,
               },
               {
-                label: isAi ? "Streaming Gen" : "Content Download",
+                label: isAi ? t.inspector.wfStreamGen : t.inspector.wfDownload,
                 ms: dlMs,
                 start: dnsMs + tcpMs + tlsMs + ttfbMs,
                 cls: styles.wfDownload,
@@ -765,18 +790,18 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
 
         {activeTab === "tls" ? (
           <div className={styles.scrollPad}>
-            <h3 className={styles.sectionTitle}>TLS Handshake & Fingerprint</h3>
+            <h3 className={styles.sectionTitle}>{t.inspector.tlsTitle}</h3>
             {detail?.tls ? (
               <table className={styles.kvTable}>
                 <tbody>
                   <tr>
-                    <th>MITM Decision</th>
+                    <th>{t.inspector.tlsDecision}</th>
                     <td>
                       {detail.tls.pinnedBypass
-                        ? "Auto-Bypassed (Pinning)"
+                        ? t.inspector.tlsDecisionPinned
                         : detail.tls.mitmApplied
-                          ? "Decrypted (MITM)"
-                          : "Passthrough Tunnel"}
+                          ? t.inspector.tlsDecisionMitm
+                          : t.inspector.tlsDecisionTunnel}
                     </td>
                   </tr>
                   <tr>
@@ -788,7 +813,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                     <td>{detail.tls.alpn.join(", ") || "—"}</td>
                   </tr>
                   <tr>
-                    <th>TLS Version</th>
+                    <th>{t.inspector.tlsVersion}</th>
                     <td className="tabular">
                       {detail.tls.tlsVersion === 0x0304
                         ? "TLS 1.3"
@@ -800,15 +825,15 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
                     </td>
                   </tr>
                   <tr>
-                    <th>JA3 Hash</th>
+                    <th>{t.inspector.ja3Hash}</th>
                     <td className="mono">{detail.tls.ja3Hash ?? "—"}</td>
                   </tr>
                   <tr>
-                    <th>JA3 Raw</th>
+                    <th>{t.inspector.ja3Raw}</th>
                     <td className="mono">{detail.tls.ja3Raw ?? "—"}</td>
                   </tr>
                   <tr>
-                    <th>Cipher Suites</th>
+                    <th>{t.inspector.cipherSuites}</th>
                     <td className="mono">
                       {detail.tls.cipherSuites.map((c) => `0x${c.toString(16)}`).join(", ")}
                     </td>
@@ -817,7 +842,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
               </table>
             ) : (
               <div className={styles.emptyPane}>
-                <span>No TLS metadata recorded for this plain HTTP flow.</span>
+                <span>{t.inspector.tlsEmpty}</span>
               </div>
             )}
           </div>

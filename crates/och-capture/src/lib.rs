@@ -8,7 +8,8 @@ pub use env_injector::ProxyEnvInjector;
 pub use macos_proxy::{
     CommandRunner, ProxyEndpointState, ServiceProxySnapshot, StdCommandRunner,
     SystemProxySnapshot, build_macos_restore_commands, build_macos_set_proxy_commands,
-    parse_networksetup_proxy_output, parse_networksetup_services,
+    detect_macos_external_proxy, parse_networksetup_proxy_output, parse_networksetup_services,
+    parse_scutil_proxy_output,
 };
 pub use pid::ProcessResolver;
 pub use system_proxy::{DryRunSystemProxy, MacOsSystemProxy, SystemProxyController};
@@ -114,5 +115,82 @@ mod tests {
             .unwrap();
         dry.restore_snapshot(&snap).unwrap();
         assert!(!dry.recorded_commands().is_empty());
+    }
+
+    #[test]
+    fn scutil_proxy_parser_detects_clash_socks_and_ignores_self_listener() {
+        let clash = "\
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+  SOCKSProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_scutil_proxy_output(clash, Some("127.0.0.1:8888".parse().unwrap())),
+            Some("http://127.0.0.1:7897".to_string())
+        );
+        assert_eq!(
+            parse_scutil_proxy_output(clash, Some("127.0.0.1:7897".parse().unwrap())),
+            None
+        );
+
+        let socks_only = "\
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_scutil_proxy_output(socks_only, Some("127.0.0.1:8888".parse().unwrap())),
+            Some("socks5://127.0.0.1:1080".to_string())
+        );
+
+        let disabled = "\
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 0
+}";
+        assert_eq!(
+            parse_scutil_proxy_output(disabled, Some("127.0.0.1:8888".parse().unwrap())),
+            None
+        );
+
+        let self_own = "\
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 8888
+  HTTPProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_scutil_proxy_output(self_own, Some("0.0.0.0:8888".parse().unwrap())),
+            None
+        );
+
+        struct ScutilMock;
+        impl CommandRunner for ScutilMock {
+            fn run(&self, program: &str, args: &[String]) -> Result<String, och_core::OchError> {
+                assert_eq!(program, "scutil");
+                assert_eq!(args, &vec!["--proxy".to_string()]);
+                Ok("\
+HTTPEnable : 1
+HTTPPort : 7897
+HTTPProxy : 127.0.0.1
+"
+                .to_string())
+            }
+        }
+        assert_eq!(
+            detect_macos_external_proxy(&ScutilMock, Some("127.0.0.1:8888".parse().unwrap())),
+            Some("http://127.0.0.1:7897".to_string())
+        );
     }
 }

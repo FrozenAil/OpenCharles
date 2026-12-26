@@ -533,3 +533,300 @@ async fn e2e_concurrency_stress_20x50_requests_zero_loss() {
     proxy.shutdown().await;
     storage.shutdown().await.unwrap();
 }
+
+async fn spawn_mock_http_upstream_proxy(
+    origin_addr: SocketAddr,
+    seen_via_proxy: Arc<Mutex<Vec<String>>>,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = Arc::clone(&seen_via_proxy);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut client);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                seen.lock().await.push(request_line.trim().to_string());
+                if request_line.starts_with("CONNECT ") {
+                    let Ok(mut upstream) = TcpStream::connect(origin_addr).await else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                            .await;
+                        return;
+                    };
+                    let _ = reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await;
+                    let _ = tokio::io::copy_bidirectional(reader.get_mut(), &mut upstream).await;
+                } else {
+                    let parts: Vec<&str> = request_line.split_whitespace().collect();
+                    let raw_uri = parts.get(1).copied().unwrap_or("/");
+                    let path = raw_uri
+                        .split_once("://")
+                        .and_then(|(_, rest)| rest.split_once('/'))
+                        .map(|(_, p)| format!("/{p}"))
+                        .unwrap_or_else(|| "/".to_string());
+                    if let Ok(mut upstream) = TcpStream::connect(origin_addr).await {
+                        let req = format!(
+                            "GET {path} HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = upstream.write_all(req.as_bytes()).await;
+                        let _ = tokio::io::copy(&mut upstream, reader.get_mut()).await;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn spawn_mock_socks5_upstream_proxy(
+    origin_addr: SocketAddr,
+    seen_targets: Arc<Mutex<Vec<String>>>,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = Arc::clone(&seen_targets);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                let mut greeting = [0u8; 2];
+                if client.read_exact(&mut greeting).await.is_err() || greeting[0] != 0x05 {
+                    return;
+                }
+                let mut methods = vec![0u8; usize::from(greeting[1])];
+                if client.read_exact(&mut methods).await.is_err() {
+                    return;
+                }
+                let _ = client.write_all(&[0x05, 0x00]).await;
+
+                let mut head = [0u8; 4];
+                if client.read_exact(&mut head).await.is_err() || head[1] != 0x01 {
+                    return;
+                }
+                let target_host = match head[3] {
+                    0x01 => {
+                        let mut ip = [0u8; 4];
+                        if client.read_exact(&mut ip).await.is_err() {
+                            return;
+                        }
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    0x03 => {
+                        let mut len = [0u8; 1];
+                        if client.read_exact(&mut len).await.is_err() {
+                            return;
+                        }
+                        let mut dom = vec![0u8; usize::from(len[0])];
+                        if client.read_exact(&mut dom).await.is_err() {
+                            return;
+                        }
+                        String::from_utf8_lossy(&dom).into_owned()
+                    }
+                    _ => return,
+                };
+                let mut port_buf = [0u8; 2];
+                if client.read_exact(&mut port_buf).await.is_err() {
+                    return;
+                }
+                let port = u16::from_be_bytes(port_buf);
+                seen.lock().await.push(format!("{target_host}:{port}"));
+
+                let Ok(mut upstream) = TcpStream::connect(origin_addr).await else {
+                    return;
+                };
+                let _ = client
+                    .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn e2e_upstream_proxy_chaining_http_socks5_hot_swap_and_loopback_bypass() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen_origin = Arc::new(Mutex::new(Vec::new()));
+    let http_origin = spawn_raw_http_origin(Arc::clone(&seen_origin), false).await;
+    let ca = Arc::new(CertificateAuthority::generate("OpenCharles Upstream Chain CA").unwrap());
+    let server_ca = Arc::new(CertificateAuthority::generate("OpenCharles Test Origin CA").unwrap());
+    let seen_https_origin = Arc::new(Mutex::new(Vec::new()));
+    let https_origin = spawn_raw_https_origin(
+        Arc::clone(&server_ca),
+        "chain.example.test",
+        seen_https_origin,
+        false,
+    )
+    .await;
+
+    let seen_http_up = Arc::new(Mutex::new(Vec::new()));
+    let mock_http_up = spawn_mock_http_upstream_proxy(http_origin, Arc::clone(&seen_http_up)).await;
+    let seen_https_up = Arc::new(Mutex::new(Vec::new()));
+    let mock_https_up =
+        spawn_mock_http_upstream_proxy(https_origin, Arc::clone(&seen_https_up)).await;
+    let seen_socks_up = Arc::new(Mutex::new(Vec::new()));
+    let mock_socks_up =
+        spawn_mock_socks5_upstream_proxy(http_origin, Arc::clone(&seen_socks_up)).await;
+
+    let upstream_handle = Arc::new(parking_lot::RwLock::new(
+        och_proxy::UpstreamProxyConfig::parse(&format!("http://{mock_http_up}")).unwrap(),
+    ));
+    let storage = Arc::new(StorageEngine::open(dir.path(), StorageConfig::default()).unwrap());
+    let upstream_tls = Arc::new(
+        RustlsUpstreamProvider::new()
+            .with_extra_root_der(server_ca.ca_cert_der().clone())
+            .unwrap(),
+    );
+
+    let proxy = ProxyServer::bind_with_phase2_extensions(
+        ProxyConfig {
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            strip_alt_svc: true,
+            ..ProxyConfig::default()
+        },
+        Arc::clone(&ca),
+        upstream_tls,
+        default_interceptor(&["chain.example.test".to_string()], true).unwrap(),
+        storage.clone(),
+        None,
+        Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+        och_proxy::ProxyExtensions {
+            upstream_proxy_handle: Some(Arc::clone(&upstream_handle)),
+            ..och_proxy::ProxyExtensions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Plain HTTP to non-loopback hostname routes through HTTP upstream proxy.
+    {
+        let stream = TcpStream::connect(proxy.listen_addr()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        reader
+            .get_mut()
+            .write_all(
+                b"GET http://chain.example.test/via-http-up HTTP/1.1\r\nHost: chain.example.test\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let (st, _, body) = read_raw_http_response(&mut reader).await;
+        assert!(st.starts_with("HTTP/1.1 200"), "got {st}");
+        assert!(body.contains("/via-http-up"));
+        assert!(
+            seen_http_up
+                .lock()
+                .await
+                .iter()
+                .any(|l| l.contains("chain.example.test/via-http-up"))
+        );
+    }
+
+    // 2. Loopback target MUST bypass the upstream proxy.
+    {
+        let before = seen_http_up.lock().await.len();
+        let stream = TcpStream::connect(proxy.listen_addr()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let req = format!(
+            "GET http://127.0.0.1:{}/direct-loopback HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            http_origin.port(),
+            http_origin.port()
+        );
+        reader.get_mut().write_all(req.as_bytes()).await.unwrap();
+        let (st, _, body) = read_raw_http_response(&mut reader).await;
+        assert!(st.starts_with("HTTP/1.1 200"), "got {st}");
+        assert!(body.contains("/direct-loopback"));
+        assert_eq!(seen_http_up.lock().await.len(), before);
+    }
+
+    // 3. Hot-swap to HTTP upstream proxy pointing at HTTPS origin -> HTTPS MITM chains via CONNECT.
+    *upstream_handle.write() =
+        och_proxy::UpstreamProxyConfig::parse(&format!("http://{mock_https_up}")).unwrap();
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.ca_cert_der().clone()).unwrap();
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+
+        let mut tcp = TcpStream::connect(proxy.listen_addr()).await.unwrap();
+        tcp.write_all(
+            b"CONNECT chain.example.test:443 HTTP/1.1\r\nHost: chain.example.test:443\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::io::AsyncReadExt::read(&mut tcp, &mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
+
+        let sni = rustls_pki_types::ServerName::try_from("chain.example.test").unwrap();
+        let mut tls = connector.connect(sni, tcp).await.unwrap();
+        tls.write_all(
+            b"GET /via-https-mitm HTTP/1.1\r\nHost: chain.example.test\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut reader = BufReader::new(tls);
+        let (st, _, _) = read_raw_http_response(&mut reader).await;
+        assert!(st.starts_with("HTTP/1.1 200"), "got {st}");
+        assert!(
+            seen_https_up
+                .lock()
+                .await
+                .iter()
+                .any(|l| l.starts_with("CONNECT chain.example.test:443"))
+        );
+    }
+
+    // 4. Hot-swap to SOCKS5 upstream proxy for plain HTTP forwarding.
+    *upstream_handle.write() =
+        och_proxy::UpstreamProxyConfig::parse(&format!("socks5://{mock_socks_up}")).unwrap();
+    {
+        let stream = TcpStream::connect(proxy.listen_addr()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        reader
+            .get_mut()
+            .write_all(
+                b"GET http://chain.example.test/via-socks5 HTTP/1.1\r\nHost: chain.example.test\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let (st, _, body) = read_raw_http_response(&mut reader).await;
+        assert!(st.starts_with("HTTP/1.1 200"), "got {st}");
+        assert!(body.contains("/via-socks5"));
+        assert!(
+            seen_socks_up
+                .lock()
+                .await
+                .iter()
+                .any(|t| t == "chain.example.test:80")
+        );
+    }
+
+    proxy.shutdown().await;
+    storage.shutdown().await.unwrap();
+}

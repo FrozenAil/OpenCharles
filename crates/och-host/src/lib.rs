@@ -32,7 +32,7 @@ use och_proto::{
 };
 use och_proxy::{
     BreakpointQueue, ProxyConfig, ProxyExtensions, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER,
-    RuleBasedTrafficInterceptor,
+    RuleBasedTrafficInterceptor, UpstreamProxyConfig,
 };
 use och_redact::Redactor;
 use och_rules::{
@@ -99,6 +99,7 @@ pub struct HostConfig {
     pub enable_control_api: bool,
     pub control_api_addr: Option<SocketAddr>,
     pub write_daemon_json: bool,
+    pub upstream_proxy: Option<String>,
     pub storage: StorageConfig,
 }
 
@@ -118,6 +119,7 @@ impl Default for HostConfig {
             enable_control_api: false,
             control_api_addr: None,
             write_daemon_json: false,
+            upstream_proxy: None,
             storage: StorageConfig::default(),
         }
     }
@@ -333,9 +335,11 @@ impl McpHostBridge for HostBridgeImpl {
 /// PID attribution, AI Inspector, MITM proxy, deterministic redaction gate, 14-tool MCP server,
 /// loopback Bearer Control API, and 30 Hz `OCHV v1.1` viewport frames.
 pub struct OpenCharlesHost {
+    data_dir: PathBuf,
     listen_addr_shared: Arc<RwLock<SocketAddr>>,
     mcp_addr_shared: Arc<RwLock<Option<SocketAddr>>>,
     allow_lan: Arc<AtomicBool>,
+    upstream_proxy_shared: Arc<RwLock<Option<UpstreamProxyConfig>>>,
     ca_cert_path: PathBuf,
     ca: Arc<CertificateAuthority>,
     upstream: Arc<RustlsUpstreamProvider>,
@@ -421,6 +425,13 @@ impl OpenCharlesHost {
             .with_storage(storage.clone()),
         );
 
+        let initial_upstream_proxy = if let Some(ref raw) = config.upstream_proxy {
+            UpstreamProxyConfig::parse(raw)?
+        } else {
+            load_persisted_upstream_proxy(&config.data_dir)
+        };
+        let upstream_proxy_shared = Arc::new(RwLock::new(initial_upstream_proxy));
+
         let proxy = ProxyServer::bind_with_phase2_extensions(
             ProxyConfig {
                 listen_addr: config.listen_addr,
@@ -437,6 +448,7 @@ impl OpenCharlesHost {
                 process_resolver: Some(Arc::clone(&process_resolver)),
                 proto_service: Some(Arc::clone(&proto)),
                 frame_store: Some(Arc::clone(&frame_store)),
+                upstream_proxy_handle: Some(Arc::clone(&upstream_proxy_shared)),
             },
         )
         .await?;
@@ -520,9 +532,11 @@ impl OpenCharlesHost {
             let c_query = Arc::clone(&viewport_query);
             let state = ControlApiState {
                 auth_token: generate_control_token(),
+                data_dir: config.data_dir.clone(),
                 proxy_addr: Arc::clone(&listen_addr_shared),
                 mcp_addr: Arc::clone(&mcp_addr_shared),
                 allow_lan: Arc::clone(&allow_lan),
+                upstream_proxy: Arc::clone(&upstream_proxy_shared),
                 ca: Arc::clone(&ca),
                 ca_cert_path: ca_cert_path.clone(),
                 ai_traces: Arc::clone(&ai_traces),
@@ -549,9 +563,11 @@ impl OpenCharlesHost {
         };
 
         Ok(Self {
+            data_dir: config.data_dir,
             listen_addr_shared,
             mcp_addr_shared,
             allow_lan,
+            upstream_proxy_shared,
             ca_cert_path,
             ca,
             upstream,
@@ -587,6 +603,31 @@ impl OpenCharlesHost {
 
     pub fn allow_lan(&self) -> bool {
         self.allow_lan.load(Ordering::Acquire)
+    }
+
+    pub fn upstream_proxy_url(&self) -> Option<String> {
+        self.upstream_proxy_shared
+            .read()
+            .as_ref()
+            .map(UpstreamProxyConfig::raw_url)
+    }
+
+    pub fn set_upstream_proxy(&self, raw_url: Option<&str>) -> Result<Option<String>, OchError> {
+        let parsed = match raw_url {
+            Some(s) => UpstreamProxyConfig::parse(s)?,
+            None => None,
+        };
+        if let Some(ref cfg) = parsed
+            && cfg.matches_listener(self.listen_addr())
+        {
+            return Err(OchError::invalid_input(
+                "upstream proxy cannot point to OpenCharles' own listen address",
+            ));
+        }
+        let persisted = parsed.as_ref().map(UpstreamProxyConfig::raw_url);
+        persist_upstream_proxy(&self.data_dir, persisted.as_deref())?;
+        *self.upstream_proxy_shared.write() = parsed;
+        Ok(persisted)
     }
 
     pub fn breakpoints(&self) -> &Arc<BreakpointQueue> {
@@ -662,6 +703,7 @@ impl OpenCharlesHost {
                 process_resolver: Some(Arc::clone(&self.process_resolver)),
                 proto_service: Some(Arc::clone(&self.proto)),
                 frame_store: Some(Arc::clone(&self.frame_store)),
+                upstream_proxy_handle: Some(Arc::clone(&self.upstream_proxy_shared)),
             },
         )
         .await?;
@@ -922,6 +964,35 @@ impl OpenCharlesHost {
         }
         self.storage.shutdown().await
     }
+}
+
+const UPSTREAM_PROXY_FILE: &str = "upstream-proxy.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedUpstreamProxy {
+    upstream_proxy_url: Option<String>,
+}
+
+pub(crate) fn load_persisted_upstream_proxy(data_dir: &std::path::Path) -> Option<UpstreamProxyConfig> {
+    let raw = fs::read_to_string(data_dir.join(UPSTREAM_PROXY_FILE)).ok()?;
+    let parsed: PersistedUpstreamProxy = serde_json::from_str(&raw).ok()?;
+    let url = parsed.upstream_proxy_url?;
+    UpstreamProxyConfig::parse(&url).ok().flatten()
+}
+
+pub(crate) fn persist_upstream_proxy(
+    data_dir: &std::path::Path,
+    url: Option<&str>,
+) -> Result<(), OchError> {
+    fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(UPSTREAM_PROXY_FILE);
+    let payload = PersistedUpstreamProxy {
+        upstream_proxy_url: url.map(ToOwned::to_owned),
+    };
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| OchError::config(format!("serialize upstream-proxy.json: {e}")))?;
+    fs::write(path, bytes)?;
+    Ok(())
 }
 
 async fn execute_replay_flow(
@@ -1219,5 +1290,45 @@ mod tests {
         assert!(!mgr.status().enabled);
 
         host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upstream_proxy_persists_and_rejects_self_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = OpenCharlesHost::start(HostConfig {
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            data_dir: dir.path().to_path_buf(),
+            ..HostConfig::default()
+        })
+        .await
+        .unwrap();
+
+        let self_url = format!("http://{}", host.listen_addr());
+        assert!(host.set_upstream_proxy(Some(&self_url)).is_err());
+
+        let saved = host
+            .set_upstream_proxy(Some("http://127.0.0.1:7897"))
+            .unwrap();
+        assert_eq!(saved.as_deref(), Some("http://127.0.0.1:7897"));
+        assert_eq!(
+            host.upstream_proxy_url().as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        host.shutdown().await.unwrap();
+
+        // Reloading from same data_dir restores persisted upstream proxy.
+        let reloaded = OpenCharlesHost::start(HostConfig {
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            data_dir: dir.path().to_path_buf(),
+            ..HostConfig::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reloaded.upstream_proxy_url().as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(reloaded.set_upstream_proxy(None).unwrap(), None);
+        reloaded.shutdown().await.unwrap();
     }
 }

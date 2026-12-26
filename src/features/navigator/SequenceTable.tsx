@@ -6,9 +6,10 @@ import { executeAction } from "../../platform/actions";
 import { setContextKey } from "../../platform/context";
 import { classifyStatus, formatBytes, formatDurationMs } from "../../platform/formatters";
 import type { FlowRow } from "../../platform/ochvDecoder";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { IconArrowDown, IconLock, IconSparkle, IconUnlock } from "../../ui/icons";
 import { Menu, type MenuEntry } from "../../ui/Menu";
+import { EmptyCaptureGuide } from "./EmptyCaptureGuide";
 import styles from "./navigator.module.css";
 
 interface ColumnDef {
@@ -64,12 +65,26 @@ interface SequenceRowViewProps {
   selected: boolean;
   widths: Record<string, number>;
   totalWidth: number;
+  mitmTitle: string;
+  tunnelTitle: string;
+  throttledTitle: string;
   onSelect: (row: FlowRow) => void;
   onContextMenu: (e: React.MouseEvent, row: FlowRow) => void;
 }
 
 const SequenceRowView = React.memo<SequenceRowViewProps>(
-  ({ row, top, selected, widths, totalWidth, onSelect, onContextMenu }) => {
+  ({
+    row,
+    top,
+    selected,
+    widths,
+    totalWidth,
+    mitmTitle,
+    tunnelTitle,
+    throttledTitle,
+    onSelect,
+    onContextMenu,
+  }) => {
     const statusBucket = classifyStatus(row.status);
     const methodClass =
       row.method === "GET" || row.method === "HEAD"
@@ -162,18 +177,18 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
               {formatShortRuleBadge(row.ruleBadge)}
             </span>
           ) : row.mitm ? (
-            <span className={styles.badgeMitm} title="Decrypted HTTPS MITM">
+            <span className={styles.badgeMitm} title={mitmTitle}>
               <IconLock size={11} />
             </span>
           ) : (
-            <span className={styles.badgeTunnel} title="Passthrough TLS / HTTP">
+            <span className={styles.badgeTunnel} title={tunnelTitle}>
               <IconUnlock size={11} />
             </span>
           )}
           {row.isThrottled ? (
             <span
               className={styles.badgeThrottled}
-              title="Throttled connection"
+              title={throttledTitle}
               data-testid="throttled-badge"
             >
               THR
@@ -193,6 +208,7 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
 SequenceRowView.displayName = "SequenceRowView";
 
 export const SequenceTable: React.FC = () => {
+  const { t } = useI18n();
   const snapshot = useSessionStore((s) => s.snapshot);
   const compact = useSessionStore((s) => s.compact);
   const viewportQuery = useSessionStore((s) => s.viewportQuery);
@@ -347,18 +363,30 @@ export const SequenceTable: React.FC = () => {
 
   const menuItems: MenuEntry[] = menuState.row
     ? [
-        { id: "repeat", label: "Repeat Request", onSelect: () => executeAction("flow.repeat") },
-        { id: "compose", label: "Compose…", onSelect: () => executeAction("flow.compose") },
-        { id: "curl", label: "Copy as cURL", onSelect: () => executeAction("flow.copyCurl") },
+        {
+          id: "repeat",
+          label: t.navigator.ctxRepeat,
+          onSelect: () => executeAction("flow.repeat"),
+        },
+        {
+          id: "compose",
+          label: t.navigator.ctxCompose,
+          onSelect: () => executeAction("flow.compose"),
+        },
+        {
+          id: "curl",
+          label: t.navigator.ctxCopyCurl,
+          onSelect: () => executeAction("flow.copyCurl"),
+        },
         {
           id: "rcurl",
-          label: "Copy Redacted cURL",
+          label: t.navigator.ctxCopyRedactedCurl,
           onSelect: () => executeAction("flow.copyRedactedCurl"),
         },
         { id: "sep", separator: true },
         {
           id: "focus",
-          label: `Toggle Focus: ${menuState.row.host}`,
+          label: t.navigator.ctxToggleFocus(menuState.row.host),
           onSelect: () => {
             if (menuState.row) {
               void toggleFocusHost(menuState.row.host);
@@ -367,6 +395,18 @@ export const SequenceTable: React.FC = () => {
         },
       ]
     : [];
+
+  const columnLabels: Record<string, string> = {
+    id: t.navigator.colId,
+    method: t.navigator.colMethod,
+    status: t.navigator.colStatus,
+    host: t.navigator.colHost,
+    path: t.navigator.colPath,
+    process: t.navigator.colProcess,
+    proto: t.navigator.colProto,
+    size: t.navigator.colSize,
+    time: t.navigator.colTime,
+  };
 
   return (
     <div
@@ -394,7 +434,7 @@ export const SequenceTable: React.FC = () => {
               onClick={() => handleSort(col.sortField)}
             >
               <span>
-                {col.label}
+                {columnLabels[col.id] ?? col.label}
                 {arrow}
               </span>
               <span
@@ -419,11 +459,13 @@ export const SequenceTable: React.FC = () => {
         onScroll={onScroll}
         data-testid="sequence-scroll-viewport"
       >
-        {virtualCount === 0 ? (
+        {snapshot.totalFlows === 0 ? (
+          <EmptyCaptureGuide />
+        ) : virtualCount === 0 ? (
           <div className={styles.emptyState}>
-            <span>No matching traffic</span>
+            <span>{t.navigator.noMatchingTraffic}</span>
             <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-faint)" }}>
-              Send requests via proxy listener or relax active filters.
+              {t.navigator.noMatchingHint}
             </span>
           </div>
         ) : (
@@ -449,7 +491,7 @@ export const SequenceTable: React.FC = () => {
                       paddingLeft: 10,
                     }}
                   >
-                    Loading window #{item.index}…
+                    {t.navigator.loadingWindow(item.index)}
                   </div>
                 );
               }
@@ -464,6 +506,9 @@ export const SequenceTable: React.FC = () => {
                   selected={selectedFlowId === row.id}
                   widths={colWidths}
                   totalWidth={totalWidth}
+                  mitmTitle={t.navigator.mitmTitle}
+                  tunnelTitle={t.navigator.tunnelTitle}
+                  throttledTitle={t.navigator.throttledTitle}
                   onSelect={selectFlow}
                   onContextMenu={openContextMenu}
                 />
@@ -476,7 +521,7 @@ export const SequenceTable: React.FC = () => {
       {!liveTailEnabled && missedLiveCount > 0 ? (
         <button type="button" className={styles.livePill} onClick={() => setLiveTailEnabled(true)}>
           <IconArrowDown size={11} />
-          <span>Live (+{missedLiveCount})</span>
+          <span>{t.navigator.livePill(missedLiveCount)}</span>
         </button>
       ) : null}
 

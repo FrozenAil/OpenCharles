@@ -1,21 +1,24 @@
 import React, { useEffect, useState } from "react";
 import type { GrpcFlowInspectionDto, ProtoStatusDto } from "../../bindings";
 import { ipc } from "../../platform/ipc";
-import { useSessionStore } from "../../platform/sessionStore";
+import { useI18n, useSessionStore } from "../../platform/sessionStore";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { CodeViewer } from "../../ui/CodeViewer";
 import { Input } from "../../ui/Input";
 import styles from "./inspector.module.css";
 
-function tierLabel(tier: string): { label: string; tone: "ok" | "accent" | "warn" } {
+function tierLabel(
+  tier: string,
+  labels: { proto: string; reflection: string; wire: string },
+): { label: string; tone: "ok" | "accent" | "warn" } {
   if (tier === "protox") {
-    return { label: "Proto", tone: "ok" };
+    return { label: labels.proto, tone: "ok" };
   }
   if (tier === "reflection") {
-    return { label: "Reflection", tone: "accent" };
+    return { label: labels.reflection, tone: "accent" };
   }
-  return { label: "Wire Heuristic", tone: "warn" };
+  return { label: labels.wire, tone: "warn" };
 }
 
 export interface GrpcViewProps {
@@ -24,6 +27,7 @@ export interface GrpcViewProps {
 }
 
 export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
+  const { t } = useI18n();
   const showToast = useSessionStore((s) => s.showToast);
   const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
 
@@ -97,12 +101,16 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
   if (loading || !inspection) {
     return (
       <div className={styles.emptyPane}>
-        <span>Decoding gRPC / ConnectRPC frames…</span>
+        <span>{t.grpc.loading}</span>
       </div>
     );
   }
 
-  const tier = tierLabel(inspection.decodeTier);
+  const tier = tierLabel(inspection.decodeTier, {
+    proto: t.grpc.tierProto,
+    reflection: t.grpc.tierReflection,
+    wire: t.grpc.tierWire,
+  });
 
   return (
     <div className={styles.content} data-testid="grpc-view">
@@ -120,10 +128,10 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
             onClick={() => setRootsOpen((v) => !v)}
             data-testid="proto-roots-btn"
           >
-            Manage .proto ({protoStatus?.loadedFiles ?? 0})
+            {t.grpc.manageProto(protoStatus?.loadedFiles ?? 0)}
           </Button>
           <Button size="small" onClick={() => void handleReload()} data-testid="proto-reload-btn">
-            Reload
+            {t.common.reload}
           </Button>
         </div>
       </div>
@@ -144,11 +152,11 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
               compact
               value={rootInput}
               onChange={(e) => setRootInput(e.target.value)}
-              placeholder="/path/to/proto"
+              placeholder={t.grpc.protoPlaceholder}
               style={{ flex: 1 }}
             />
             <Button size="small" variant="primary" onClick={() => void handleAddRoot()}>
-              Add Root
+              {t.grpc.addRoot}
             </Button>
           </div>
           {protoStatus.config.roots.map((r, i) => (
@@ -162,7 +170,7 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
             >
               <span className="mono">{r}</span>
               <Button size="small" variant="ghost" onClick={() => void handleRemoveRoot(i)}>
-                Remove
+                {t.common.remove}
               </Button>
             </div>
           ))}
@@ -195,7 +203,7 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
                 {inspection.statusSummary.code})
               </strong>
               {inspection.statusSummary.trailersOnly ? (
-                <Chip tone="neutral">Trailers-Only</Chip>
+                <Chip tone="neutral">{t.grpc.trailersOnly}</Chip>
               ) : null}
             </div>
             {inspection.statusSummary.message ? (
@@ -218,7 +226,7 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
 
         {inspection.connectEndStream ? (
           <div style={{ marginBottom: 12 }}>
-            <h3 className={styles.sectionTitle}>ConnectRPC EndStreamResponse</h3>
+            <h3 className={styles.sectionTitle}>{t.grpc.connectEndStream}</h3>
             <pre className="mono" style={{ fontSize: "var(--och-fs-xs)", margin: 0 }}>
               {JSON.stringify(inspection.connectEndStream, null, 2)}
             </pre>
@@ -226,7 +234,7 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
         ) : null}
 
         <h3 className={styles.sectionTitle}>
-          Request Messages ({inspection.requestFrames.length})
+          {t.grpc.reqMessages(inspection.requestFrames.length)}
         </h3>
         {inspection.requestFrames.map((f) => (
           <div
@@ -240,9 +248,9 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
           >
             <div className={styles.subBar}>
               <strong>#{f.index + 1}</strong>
-              <span className="mono">{f.messageType ?? "unknown"}</span>
+              <span className="mono">{f.messageType ?? t.common.unknown}</span>
               <span className="tabular" style={{ marginLeft: "auto" }}>
-                {f.rawLen} B{f.compressed ? " (compressed)" : ""}
+                {f.rawLen} B{f.compressed ? t.grpc.compressed : ""}
               </span>
             </div>
             <CodeViewer value={f.jsonText} language="json" readOnly minHeight={100} />
@@ -250,7 +258,7 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
         ))}
 
         <h3 className={styles.sectionTitle}>
-          Response Messages ({inspection.responseFrames.length})
+          {t.grpc.resMessages(inspection.responseFrames.length)}
         </h3>
         {inspection.responseFrames.map((f) => (
           <div
@@ -264,9 +272,9 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
           >
             <div className={styles.subBar}>
               <strong>#{f.index + 1}</strong>
-              <span className="mono">{f.messageType ?? "unknown"}</span>
+              <span className="mono">{f.messageType ?? t.common.unknown}</span>
               <span className="tabular" style={{ marginLeft: "auto" }}>
-                {f.rawLen} B{f.compressed ? " (compressed)" : ""}
+                {f.rawLen} B{f.compressed ? t.grpc.compressed : ""}
               </span>
             </div>
             <CodeViewer value={f.jsonText} language="json" readOnly minHeight={100} />
@@ -274,22 +282,22 @@ export const GrpcView: React.FC<GrpcViewProps> = ({ flowId, redacted }) => {
         ))}
 
         <h3 className={styles.sectionTitle}>
-          HTTP/2 Trailers ({inspection.responseTrailers.length})
+          {t.grpc.trailers(inspection.responseTrailers.length)}
         </h3>
         {inspection.responseTrailers.length > 0 ? (
           <table className={styles.kvTable} data-testid="grpc-trailers-table">
             <tbody>
-              {inspection.responseTrailers.map((t, i) => (
-                <tr key={`${t.name}-${i}`}>
-                  <th>{t.name}</th>
-                  <td>{t.value}</td>
+              {inspection.responseTrailers.map((tRow, i) => (
+                <tr key={`${tRow.name}-${i}`}>
+                  <th>{tRow.name}</th>
+                  <td>{tRow.value}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
           <div style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-secondary)" }}>
-            No trailers recorded.
+            {t.grpc.noTrailers}
           </div>
         )}
       </div>

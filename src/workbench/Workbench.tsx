@@ -4,7 +4,7 @@ import { InspectorPane } from "../features/inspector/InspectorPane";
 import { NavigatorPane } from "../features/navigator/NavigatorPane";
 import { Toolbar } from "../features/toolbar/Toolbar";
 import { installKeymapListener } from "../platform/keymap";
-import { useSessionStore } from "../platform/sessionStore";
+import { useI18n, useSessionStore } from "../platform/sessionStore";
 import { Button } from "../ui/Button";
 import { SplitterGroup, SplitterHandle, SplitterPanel } from "../ui/Splitter";
 import { StatusBar } from "./StatusBar";
@@ -48,6 +48,7 @@ const LazyThrottleModal = React.lazy(() =>
 );
 
 export const Workbench: React.FC = () => {
+  const { t } = useI18n();
   const layoutMode = useSessionStore((s) => s.layoutMode);
   const activeModal = useSessionStore((s) => s.activeModal);
   const bootstrap = useSessionStore((s) => s.bootstrap);
@@ -65,7 +66,7 @@ export const Workbench: React.FC = () => {
   }, [bootstrap]);
 
   const aiSlot = (
-    <Suspense fallback={<div style={{ padding: 16 }}>Loading AI Trace…</div>}>
+    <Suspense fallback={<div style={{ padding: 16 }}>{t.inspector.loadingAi}</div>}>
       <LazyAiTraceTab />
     </Suspense>
   );
@@ -76,12 +77,9 @@ export const Workbench: React.FC = () => {
 
       {watchdogBannerVisible ? (
         <div className={styles.watchdogBanner}>
-          <span>
-            och-watchdog recovered your previous OS network proxy configuration after an unexpected
-            exit.
-          </span>
+          <span>{t.watchdogBanner}</span>
           <Button size="small" variant="ghost" onClick={dismissWatchdogBanner}>
-            Dismiss
+            {t.common.dismiss}
           </Button>
         </div>
       ) : null}

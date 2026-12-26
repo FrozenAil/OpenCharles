@@ -247,6 +247,7 @@ async function captureAll(): Promise<void> {
       const context = await browser.newContext({
         viewport: { width: 1440, height: 900 },
         deviceScaleFactor: 2,
+        locale: "en-US",
       });
       const page = await context.newPage();
       page.on("console", (msg) => {

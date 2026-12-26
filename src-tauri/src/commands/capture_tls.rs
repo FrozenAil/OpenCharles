@@ -6,7 +6,10 @@ use serde_json::json;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use crate::dto::{CaTrustStatusDto, LanPairingStatusDto, SslProxyingConfigDto, SystemProxyStatusDto};
+use crate::dto::{
+    CaTrustStatusDto, HostStatusDto, LanPairingStatusDto, SslProxyingConfigDto,
+    SystemProxyStatusDto,
+};
 use crate::error::IpcError;
 use crate::events::OchEvent;
 use crate::state::{DesktopHostState, HostBackend};
@@ -41,6 +44,35 @@ pub async fn system_proxy_set(
         let _ = (OchEvent::HostStatusChanged { status }).emit(&app);
     }
     Ok(st.into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn upstream_proxy_set(
+    app: AppHandle,
+    state: State<'_, DesktopHostState>,
+    url: Option<String>,
+) -> Result<HostStatusDto, IpcError> {
+    match state.backend() {
+        HostBackend::Embedded(host_arc) => {
+            let guard = host_arc.read().await;
+            let Some(host) = guard.as_ref() else {
+                return Err(IpcError::io("host unavailable"));
+            };
+            host.set_upstream_proxy(url.as_deref())?;
+        }
+        HostBackend::Attached(client) => {
+            let _ = client
+                .post_rpc_value("upstream_proxy_set", &json!({ "url": url }))
+                .await?;
+        }
+    }
+    let status = state.status_dto().await?;
+    let _ = (OchEvent::HostStatusChanged {
+        status: status.clone(),
+    })
+    .emit(&app);
+    Ok(status)
 }
 
 #[tauri::command]
