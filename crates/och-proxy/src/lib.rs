@@ -3,10 +3,13 @@ pub mod body;
 pub mod breakpoint;
 pub mod decoder;
 pub mod interceptor;
+pub mod mirror;
 pub mod pairing;
 pub mod proto_tap;
+pub mod reverse_proxy;
 pub mod rule_interceptor;
 pub mod server;
+pub mod socks5;
 pub mod throttle_io;
 pub mod upstream_proxy;
 
@@ -23,10 +26,13 @@ pub use interceptor::{
     ConnectContext, DefaultTrafficInterceptor, FlowContext, ProxyBody, ProxyRequest, ProxyResponse,
     RuleVerdict, TrafficInterceptor, default_interceptor,
 };
+pub use mirror::{MirrorResponseTap, sanitize_mirror_target_path, spawn_mirror_bytes};
 pub use pairing::{build_ios_mobileconfig, build_pairing_html, ca_sha256_fingerprint};
 pub use proto_tap::{ChainedSideTap, ProtoBodyTap};
+pub use reverse_proxy::{ReverseProxyManager, ReverseProxyStatus};
 pub use rule_interceptor::RuleBasedTrafficInterceptor;
 pub use server::{ProxyConfig, ProxyContext, ProxyExtensions, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER};
+pub use socks5::{Socks5ConnectRequest, accept_socks5_connect, looks_like_plain_http};
 pub use throttle_io::{ThrottleDir, ThrottledBody, ThrottledIo, sleep_half_rtt};
 pub use upstream_proxy::{
     UpstreamProxyConfig, UpstreamProxyScheme, connect_via_upstream_proxy,

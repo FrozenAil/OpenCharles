@@ -29,6 +29,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub mcp_http: Option<SocketAddr>,
 
+    /// Upstream proxy URL (e.g. http://user:pass@127.0.0.1:7897 or socks5://user:pass@127.0.0.1:1080)
+    #[arg(long)]
+    pub upstream_proxy: Option<String>,
+
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
 }
@@ -69,6 +73,7 @@ pub async fn run_command(args: RunArgs) -> i32 {
         import_charles_xml_path: args.import_charles,
         mcp_http_addr,
         mcp_discovery_path,
+        upstream_proxy: args.upstream_proxy,
         ..HostConfig::default()
     })
     .await

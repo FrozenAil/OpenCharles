@@ -38,10 +38,20 @@ use crate::interceptor::{
 };
 use crate::pairing::{build_ios_mobileconfig, build_pairing_html};
 use crate::proto_tap::{ChainedSideTap, ProtoBodyTap};
+use crate::socks5::{accept_socks5_connect, looks_like_plain_http};
 use crate::throttle_io::{ThrottleDir, ThrottledBody, ThrottledIo, sleep_half_rtt};
 use crate::upstream_proxy::{
     UpstreamProxyConfig, UpstreamProxyScheme, connect_proxy_tcp, connect_via_upstream_proxy,
 };
+
+pub(crate) type ProxySvcError = std::io::Error;
+
+fn close_connection_error() -> ProxySvcError {
+    std::io::Error::new(
+        std::io::ErrorKind::ConnectionReset,
+        "connection closed by rule",
+    )
+}
 
 pub const REPLAY_NONCE_HEADER: &str = "x-och-replay-nonce";
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -101,6 +111,7 @@ pub struct ProxyContext {
 /// Running handle for an async loopback/LAN proxy server.
 pub struct ProxyHandle {
     listen_addr: SocketAddr,
+    context: ProxyContext,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -108,6 +119,10 @@ pub struct ProxyHandle {
 impl ProxyHandle {
     pub fn listen_addr(&self) -> SocketAddr {
         self.listen_addr
+    }
+
+    pub fn shared_context(&self) -> &ProxyContext {
+        &self.context
     }
 
     pub async fn shutdown(self) {
@@ -208,6 +223,7 @@ impl ProxyServer {
             upstream_proxy,
         };
 
+        let handle_ctx = ctx.clone();
         let next_shard = AtomicUsize::new(0);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
@@ -241,6 +257,7 @@ impl ProxyServer {
 
         Ok(ProxyHandle {
             listen_addr: local_addr,
+            context: handle_ctx,
             shutdown_tx,
             task,
         })
@@ -255,13 +272,13 @@ enum ConnProcessState {
 /// Non-blocking per-connection PID resolution handle that backfills `ProcessAttributed`
 /// events for any plain-HTTP flows emitted before the background kernel scan finishes.
 #[derive(Clone)]
-struct ConnProcessHandle {
+pub(crate) struct ConnProcessHandle {
     state: Arc<parking_lot::Mutex<ConnProcessState>>,
     done_rx: watch::Receiver<bool>,
 }
 
 impl ConnProcessHandle {
-    fn resolved(info: Option<ProcessInfo>) -> Self {
+    pub(crate) fn resolved(info: Option<ProcessInfo>) -> Self {
         let (_tx, done_rx) = watch::channel(true);
         Self {
             state: Arc::new(parking_lot::Mutex::new(ConnProcessState::Resolved(info))),
@@ -269,7 +286,7 @@ impl ConnProcessHandle {
         }
     }
 
-    fn spawn_background(
+    pub(crate) fn spawn_background(
         resolver: Arc<ProcessResolver>,
         client_addr: SocketAddr,
         local_addr: SocketAddr,
@@ -304,14 +321,14 @@ impl ConnProcessHandle {
         Self { state, done_rx }
     }
 
-    fn peek(&self) -> Option<Option<ProcessInfo>> {
+    pub(crate) fn peek(&self) -> Option<Option<ProcessInfo>> {
         match &*self.state.lock() {
             ConnProcessState::Resolved(info) => Some(info.clone()),
             ConnProcessState::Pending(_) => None,
         }
     }
 
-    fn register_after_started(&self, flow_id: FlowId, storage: &Arc<dyn StorageSink>) {
+    pub(crate) fn register_after_started(&self, flow_id: FlowId, storage: &Arc<dyn StorageSink>) {
         let resolved_proc = {
             let mut guard = self.state.lock();
             match &mut *guard {
@@ -356,11 +373,24 @@ async fn serve_client_tcp(
         ),
         _ => ConnProcessHandle::resolved(None),
     };
+
+    // Single-byte first-packet sniff (once per accepted TCP connection):
+    // 0x05 dispatches to RFC 1928 SOCKS5 CONNECT; all other traffic stays on the zero-wrapper HTTP fast path.
+    let mut first_byte = [0u8; 1];
+    if let Ok(1) = stream.peek(&mut first_byte).await
+        && first_byte[0] == 0x05
+    {
+        if let Err(err) = serve_socks5_tcp(stream, client_addr, conn_process, conn_shard, ctx).await {
+            tracing::debug!(client = %client_addr, error = %err, "SOCKS5 connection ended");
+        }
+        return;
+    }
+
     let io = TokioIo::new(stream);
     let svc = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
         let conn_process = conn_process.clone();
-        async move { handle_outer_request(req, client_addr, conn_process, conn_shard, ctx).await }
+        async move { handle_outer_request(req, client_addr, conn_process, conn_shard, ctx, None).await }
     });
 
     if let Err(err) = hyper::server::conn::http1::Builder::new()
@@ -371,10 +401,105 @@ async fn serve_client_tcp(
         .await
     {
         let msg = err.to_string();
-        if !msg.contains("incomplete message") && !msg.contains("connection closed") {
+        if !msg.contains("incomplete message")
+            && !msg.contains("connection closed")
+            && !msg.contains("connection reset")
+        {
             tracing::debug!(client = %client_addr, error = %msg, "outer proxy connection ended");
         }
     }
+}
+
+async fn serve_socks5_tcp(
+    mut stream: TcpStream,
+    client_addr: SocketAddr,
+    conn_process: ConnProcessHandle,
+    conn_shard: usize,
+    ctx: ProxyContext,
+) -> Result<(), OchError> {
+    let socks_req = accept_socks5_connect(&mut stream).await?;
+    let tunnel_flow_id = ctx.id_gen.next_id();
+    let started_at_ms = now_epoch_ms();
+    let start = Instant::now();
+
+    let (client_hello, prefixed) =
+        ClientHelloSniffer::sniff_client_hello(stream, CLIENT_HELLO_TIMEOUT).await?;
+    if client_hello.is_some() {
+        let resolved_proc = conn_process.wait_resolved().await;
+        return handle_connect_stream(
+            tunnel_flow_id,
+            prefixed,
+            client_hello,
+            client_addr,
+            resolved_proc,
+            socks_req.target_host,
+            socks_req.target_port,
+            started_at_ms,
+            start,
+            ctx,
+        )
+        .await;
+    }
+
+    if looks_like_plain_http(prefixed.prefix()) {
+        let default_target = Some((socks_req.target_host, socks_req.target_port));
+        let io = TokioIo::new(prefixed);
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let ctx = ctx.clone();
+            let conn_process = conn_process.clone();
+            let default_target = default_target.clone();
+            async move {
+                handle_outer_request(
+                    req,
+                    client_addr,
+                    conn_process,
+                    conn_shard,
+                    ctx,
+                    default_target,
+                )
+                .await
+            }
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .keep_alive(true)
+            .serve_connection(io, svc)
+            .with_upgrades()
+            .await;
+        return Ok(());
+    }
+
+    let resolved_proc = conn_process.wait_resolved().await;
+    let connect_ctx = ConnectContext {
+        flow_id: tunnel_flow_id,
+        target_host: socks_req.target_host.clone(),
+        target_port: socks_req.target_port,
+        client_addr,
+        tls: None,
+    };
+    if matches!(ctx.interceptor.on_connect(&connect_ctx).await, InterceptDecision::Block { .. }) {
+        let _ = ctx
+            .storage
+            .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                id: tunnel_flow_id,
+                error: "SOCKS5 tunnel blocked by interceptor".to_string(),
+                duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+            });
+        return Ok(());
+    }
+    run_passthrough_tunnel(
+        tunnel_flow_id,
+        prefixed,
+        client_addr,
+        resolved_proc,
+        socks_req.target_host,
+        socks_req.target_port,
+        None,
+        started_at_ms,
+        start,
+        ctx,
+    )
+    .await
 }
 
 async fn handle_outer_request(
@@ -383,7 +508,8 @@ async fn handle_outer_request(
     conn_process: ConnProcessHandle,
     conn_shard: usize,
     ctx: ProxyContext,
-) -> Result<ProxyResponse, hyper::Error> {
+    default_target: Option<(String, u16)>,
+) -> Result<ProxyResponse, ProxySvcError> {
     if req.method() == Method::CONNECT {
         let authority = req.uri().authority().map(|a| a.to_string());
         let Some(authority) = authority else {
@@ -424,7 +550,7 @@ async fn handle_outer_request(
             .expect("valid 200 CONNECT response"));
     }
 
-    Ok(forward_plain_http(req, client_addr, conn_process, conn_shard, ctx).await)
+    forward_plain_http(req, client_addr, conn_process, conn_shard, ctx, default_target).await
 }
 
 async fn forward_plain_http(
@@ -433,7 +559,8 @@ async fn forward_plain_http(
     conn_process: ConnProcessHandle,
     conn_shard: usize,
     ctx: ProxyContext,
-) -> ProxyResponse {
+    default_target: Option<(String, u16)>,
+) -> Result<ProxyResponse, ProxySvcError> {
     let start = Instant::now();
     let started_at_ms = now_epoch_ms();
     let flow_id = ctx.id_gen.next_id();
@@ -444,10 +571,11 @@ async fn forward_plain_http(
     let (mut parts, body) = req.into_parts();
     record_replay_nonce(&mut parts.headers, flow_id, &ctx.replay_map);
 
-    let (host, port, path, target_uri) = match resolve_plain_target(&parts.uri, &parts.headers) {
-        Ok(t) => t,
-        Err(msg) => return simple_response(StatusCode::BAD_REQUEST, &msg),
-    };
+    let (host, port, path, target_uri) =
+        match resolve_plain_target(&parts.uri, &parts.headers, default_target.as_ref()) {
+            Ok(t) => t,
+            Err(msg) => return Ok(simple_response(StatusCode::BAD_REQUEST, &msg)),
+        };
     parts.uri = target_uri.clone();
     if is_ws_upgrade {
         strip_hop_by_hop_preserving_upgrade(&mut parts.headers);
@@ -511,14 +639,32 @@ async fn forward_plain_http(
         proxy_req.headers().get(USER_AGENT).and_then(|v| v.to_str().ok()),
         &ctx,
     ) {
-        return local_resp;
+        return Ok(local_resp);
     }
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
         Ok(RuleVerdict::Continue) => {}
         Ok(RuleVerdict::RespondImmediate { status, reason }) => {
-            let st = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
-            return simple_response(st, &reason);
+            return Ok(emit_blocked_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                status,
+                &reason,
+                &ctx,
+            ));
+        }
+        Ok(RuleVerdict::CloseConnection) => {
+            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: "connection closed by access control rule".to_string(),
+                    duration_ms,
+                });
+            return Err(close_connection_error());
         }
         Ok(RuleVerdict::SyntheticResponse {
             status,
@@ -526,7 +672,9 @@ async fn forward_plain_http(
             headers,
             body,
         }) => {
-            return emit_synthetic_response(
+            return Ok(emit_synthetic_response_with_mirror(
+                &flow_ctx,
+                &req_headers,
                 flow_id,
                 started_at_ms,
                 start,
@@ -536,7 +684,7 @@ async fn forward_plain_http(
                 headers,
                 body,
                 &ctx,
-            );
+            ));
         }
         Ok(RuleVerdict::MapRemote {
             scheme,
@@ -546,7 +694,7 @@ async fn forward_plain_http(
             preserve_host,
             ..
         }) => {
-            return forward_map_remote(
+            return Ok(forward_map_remote(
                 proxy_req,
                 flow_ctx,
                 flow_id,
@@ -563,10 +711,18 @@ async fn forward_plain_http(
                 conn_shard,
                 &ctx,
             )
-            .await;
+            .await);
         }
         Ok(RuleVerdict::Abort) => {
-            return simple_response(StatusCode::BAD_GATEWAY, "request aborted by rule");
+            return Ok(emit_blocked_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                502,
+                "request aborted by rule",
+                &ctx,
+            ));
         }
         Err(err) => {
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -577,7 +733,7 @@ async fn forward_plain_http(
                     error: err.to_string(),
                     duration_ms,
                 });
-            return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
+            return Ok(simple_response(StatusCode::BAD_GATEWAY, &err.to_string()));
         }
     }
 
@@ -609,7 +765,7 @@ async fn forward_plain_http(
     }
 
     if is_ws_upgrade {
-        return forward_websocket_plain_http(
+        return Ok(forward_websocket_plain_http(
             proxy_req,
             client_upgrade_fut,
             flow_ctx,
@@ -619,7 +775,7 @@ async fn forward_plain_http(
             throttle,
             &ctx,
         )
-        .await;
+        .await);
     }
 
     let target_host = flow_ctx.meta.host.clone();
@@ -637,11 +793,11 @@ async fn forward_plain_http(
                         error: err.clone(),
                         duration_ms,
                     });
-                return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
+                return Ok(simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}")));
             }
         };
 
-    finalize_proxied_response(
+    Ok(finalize_proxied_response(
         upstream_res,
         flow_ctx,
         flow_id,
@@ -653,7 +809,7 @@ async fn forward_plain_http(
         throttle,
         &ctx,
     )
-    .await
+    .await)
 }
 
 async fn handle_connect_tunnel(
@@ -671,6 +827,37 @@ async fn handle_connect_tunnel(
 
     let (client_hello, prefixed) =
         ClientHelloSniffer::sniff_client_hello(io, CLIENT_HELLO_TIMEOUT).await?;
+    handle_connect_stream(
+        tunnel_flow_id,
+        prefixed,
+        client_hello,
+        client_addr,
+        conn_process,
+        target_host,
+        target_port,
+        started_at_ms,
+        start,
+        ctx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_connect_stream<S>(
+    tunnel_flow_id: FlowId,
+    prefixed: PrefixedStream<S>,
+    client_hello: Option<och_tls::ClientHelloInfo>,
+    client_addr: SocketAddr,
+    conn_process: Option<ProcessInfo>,
+    target_host: String,
+    target_port: u16,
+    started_at_ms: u64,
+    start: Instant,
+    ctx: ProxyContext,
+) -> Result<(), OchError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let tls_meta = client_hello.as_ref().map(|ch| ch.to_metadata(false));
     let connect_ctx = ConnectContext {
         flow_id: tunnel_flow_id,
@@ -682,12 +869,39 @@ async fn handle_connect_tunnel(
 
     let decision = ctx.interceptor.on_connect(&connect_ctx).await;
     match decision {
-        InterceptDecision::Block { .. } => {
+        InterceptDecision::Block { status, reason } => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Started {
+                    meta: Box::new(FlowMeta {
+                        id: tunnel_flow_id,
+                        scheme: "https".to_string(),
+                        method: "CONNECT".to_string(),
+                        host: tls_meta
+                            .as_ref()
+                            .and_then(|t| t.sni.clone())
+                            .unwrap_or(target_host),
+                        port: target_port,
+                        path: "/".to_string(),
+                        url: format!("https://{}:{target_port}", connect_ctx.target_host),
+                        http_version: "TLS-BLOCK".to_string(),
+                        client_addr: Some(client_addr.to_string()),
+                        process: conn_process,
+                        tls: tls_meta,
+                        started_at_ms,
+                    }),
+                    request_headers: Vec::new(),
+                    is_tunnel: true,
+                });
             let _ = ctx
                 .storage
                 .record_flow_event_fast(FlowLifecycleEvent::Failed {
                     id: tunnel_flow_id,
-                    error: "CONNECT blocked by interceptor".to_string(),
+                    error: if status > 0 {
+                        format!("CONNECT blocked ({status}): {reason}")
+                    } else {
+                        format!("CONNECT closed: {reason}")
+                    },
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 });
             Ok(())
@@ -733,9 +947,9 @@ async fn handle_connect_tunnel(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_passthrough_tunnel(
+async fn run_passthrough_tunnel<S>(
     flow_id: FlowId,
-    mut client_stream: PrefixedStream<TokioIo<Upgraded>>,
+    mut client_stream: PrefixedStream<S>,
     client_addr: SocketAddr,
     conn_process: Option<ProcessInfo>,
     target_host: String,
@@ -744,7 +958,10 @@ async fn run_passthrough_tunnel(
     started_at_ms: u64,
     start: Instant,
     ctx: ProxyContext,
-) -> Result<(), OchError> {
+) -> Result<(), OchError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let display_host = tls_meta
         .as_ref()
         .and_then(|t| t.sni.clone())
@@ -827,13 +1044,15 @@ async fn run_passthrough_tunnel(
     Ok(())
 }
 
-enum UpstreamSender {
+pub(crate) enum UpstreamSender {
     Http1(hyper::client::conn::http1::SendRequest<ProxyBody>),
     Http2(hyper::client::conn::http2::SendRequest<ProxyBody>),
 }
 
-async fn connect_upstream_sender(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn connect_upstream_sender(
     upstream_tls: &Arc<dyn UpstreamTlsProvider>,
+    interceptor: &Arc<dyn TrafficInterceptor>,
     connect_host: &str,
     tls_host: &str,
     port: u16,
@@ -841,23 +1060,29 @@ async fn connect_upstream_sender(
     throttle: Option<Arc<CompiledThrottleHandle>>,
     upstream_proxy: Option<UpstreamProxyConfig>,
 ) -> Result<(UpstreamSender, Option<Vec<u8>>), OchError> {
+    let spoofed = interceptor.resolve_dns_spoof(connect_host);
+    let dial_host = spoofed.as_deref().unwrap_or(connect_host);
     let tcp = if let Some(proxy) =
-        upstream_proxy.filter(|_| !UpstreamProxyConfig::should_bypass_target(connect_host))
+        upstream_proxy.filter(|_| !UpstreamProxyConfig::should_bypass_target(dial_host))
     {
-        connect_via_upstream_proxy(&proxy, connect_host, port).await?
+        connect_via_upstream_proxy(&proxy, dial_host, port).await?
     } else {
-        connect_tcp(connect_host, port).await?
+        connect_tcp(dial_host, port).await?
     };
+    let client_cert = interceptor.resolve_client_cert(tls_host, port);
     let conn = if let Some(handle) = throttle {
         upstream_tls
-            .connect_io(
+            .connect_io_with_client_cert(
                 Box::new(ThrottledIo::new(tcp, handle)),
                 tls_host,
                 offered_alpn,
+                client_cert.as_deref(),
             )
             .await?
     } else {
-        upstream_tls.connect(tcp, tls_host, offered_alpn).await?
+        upstream_tls
+            .connect_with_client_cert(tcp, tls_host, offered_alpn, client_cert.as_deref())
+            .await?
     };
     let negotiated = conn.negotiated_alpn.clone();
     let io = TokioIo::new(conn.stream);
@@ -888,9 +1113,9 @@ async fn connect_upstream_sender(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_mitm_tunnel(
+async fn run_mitm_tunnel<S>(
     tunnel_flow_id: FlowId,
-    client_stream: PrefixedStream<TokioIo<Upgraded>>,
+    client_stream: PrefixedStream<S>,
     client_addr: SocketAddr,
     conn_process: Option<ProcessInfo>,
     target_host: String,
@@ -900,7 +1125,10 @@ async fn run_mitm_tunnel(
     started_at_ms: u64,
     start: Instant,
     ctx: ProxyContext,
-) -> Result<(), OchError> {
+) -> Result<(), OchError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let cert_host = tls_meta
         .as_ref()
         .and_then(|t| t.sni.clone())
@@ -926,6 +1154,7 @@ async fn run_mitm_tunnel(
         ctx.downstream_tls.prepare_host(&cert_host),
         connect_upstream_sender(
             &ctx.upstream_tls,
+            &ctx.interceptor,
             &target_host,
             &cert_host,
             target_port,
@@ -1021,23 +1250,21 @@ async fn run_mitm_tunnel(
         let conn_process = proc_arc.clone();
         let throttle = throttle_arc.clone();
         async move {
-            Ok::<_, hyper::Error>(
-                forward_mitm_request(
-                    req,
-                    client_addr,
-                    conn_process,
-                    &target_host,
-                    &cert_host,
-                    target_port,
-                    (*mitm_tls).clone(),
-                    &offered_alpn,
-                    shared_sender,
-                    is_h2,
-                    throttle,
-                    ctx,
-                )
-                .await,
+            forward_mitm_request(
+                req,
+                client_addr,
+                conn_process,
+                &target_host,
+                &cert_host,
+                target_port,
+                (*mitm_tls).clone(),
+                &offered_alpn,
+                shared_sender,
+                is_h2,
+                throttle,
+                ctx,
             )
+            .await
         }
     });
 
@@ -1077,7 +1304,7 @@ async fn forward_mitm_request(
     is_h2: bool,
     throttle: Option<Arc<CompiledThrottleHandle>>,
     ctx: ProxyContext,
-) -> ProxyResponse {
+) -> Result<ProxyResponse, ProxySvcError> {
     let start = Instant::now();
     let started_at_ms = now_epoch_ms();
     let flow_id = ctx.id_gen.next_id();
@@ -1186,14 +1413,31 @@ async fn forward_mitm_request(
         proxy_req.headers().get(USER_AGENT).and_then(|v| v.to_str().ok()),
         &ctx,
     ) {
-        return local_resp;
+        return Ok(local_resp);
     }
 
     match ctx.interceptor.on_request(&mut flow_ctx, &mut proxy_req).await {
         Ok(RuleVerdict::Continue) => {}
         Ok(RuleVerdict::RespondImmediate { status, reason }) => {
-            let st = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
-            return simple_response(st, &reason);
+            return Ok(emit_blocked_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                status,
+                &reason,
+                &ctx,
+            ));
+        }
+        Ok(RuleVerdict::CloseConnection) => {
+            let _ = ctx
+                .storage
+                .record_flow_event_fast(FlowLifecycleEvent::Failed {
+                    id: flow_id,
+                    error: "connection closed by access control rule".to_string(),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            return Err(close_connection_error());
         }
         Ok(RuleVerdict::SyntheticResponse {
             status,
@@ -1201,7 +1445,9 @@ async fn forward_mitm_request(
             headers,
             body,
         }) => {
-            return emit_synthetic_response(
+            return Ok(emit_synthetic_response_with_mirror(
+                &flow_ctx,
+                &req_headers,
                 flow_id,
                 started_at_ms,
                 start,
@@ -1211,7 +1457,7 @@ async fn forward_mitm_request(
                 headers,
                 body,
                 &ctx,
-            );
+            ));
         }
         Ok(RuleVerdict::MapRemote {
             scheme,
@@ -1221,7 +1467,7 @@ async fn forward_mitm_request(
             preserve_host,
             ..
         }) => {
-            return forward_map_remote(
+            return Ok(forward_map_remote(
                 proxy_req,
                 flow_ctx,
                 flow_id,
@@ -1238,10 +1484,18 @@ async fn forward_mitm_request(
                 flow_id.as_u64() as usize & (HTTP_CLIENT_SHARDS - 1),
                 &ctx,
             )
-            .await;
+            .await);
         }
         Ok(RuleVerdict::Abort) => {
-            return simple_response(StatusCode::BAD_GATEWAY, "request aborted by rule");
+            return Ok(emit_blocked_response(
+                flow_id,
+                started_at_ms,
+                start,
+                req_bytes_acc.load(Ordering::Acquire),
+                502,
+                "request aborted by rule",
+                &ctx,
+            ));
         }
         Err(err) => {
             let _ = ctx
@@ -1251,7 +1505,7 @@ async fn forward_mitm_request(
                     error: err.to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 });
-            return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
+            return Ok(simple_response(StatusCode::BAD_GATEWAY, &err.to_string()));
         }
     }
 
@@ -1271,6 +1525,7 @@ async fn forward_mitm_request(
             let upstream_proxy = ctx.upstream_proxy.read().clone();
             match connect_upstream_sender(
                 &ctx.upstream_tls,
+                &ctx.interceptor,
                 target_host,
                 cert_host,
                 target_port,
@@ -1289,7 +1544,7 @@ async fn forward_mitm_request(
                             error: err.to_string(),
                             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                         });
-                    return simple_response(StatusCode::BAD_GATEWAY, &err.to_string());
+                    return Ok(simple_response(StatusCode::BAD_GATEWAY, &err.to_string()));
                 }
             }
         }
@@ -1318,14 +1573,14 @@ async fn forward_mitm_request(
                     error: err.to_string(),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 });
-            return simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}"));
+            return Ok(simple_response(StatusCode::BAD_GATEWAY, &format!("upstream error: {err}")));
         }
     };
 
     if is_ws_upgrade && res.status() == StatusCode::SWITCHING_PROTOCOLS {
         let upstream_upgrade_fut = hyper::upgrade::on(&mut res);
         let ttfb_ms = start.elapsed().as_secs_f64() * 1000.0;
-        return complete_websocket_upgrade(
+        return Ok(complete_websocket_upgrade(
             res,
             client_upgrade_fut,
             upstream_upgrade_fut,
@@ -1333,10 +1588,10 @@ async fn forward_mitm_request(
             ttfb_ms,
             start,
             &ctx,
-        );
+        ));
     }
 
-    finalize_proxied_response(
+    Ok(finalize_proxied_response(
         res,
         flow_ctx,
         flow_id,
@@ -1348,11 +1603,11 @@ async fn forward_mitm_request(
         None,
         &ctx,
     )
-    .await
+    .await)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_map_remote(
+pub(crate) async fn forward_map_remote(
     mut proxy_req: ProxyRequest,
     flow_ctx: FlowContext,
     flow_id: FlowId,
@@ -1396,6 +1651,7 @@ async fn forward_map_remote(
         let upstream_proxy = ctx.upstream_proxy.read().clone();
         match connect_upstream_sender(
             &ctx.upstream_tls,
+            &ctx.interceptor,
             &host,
             &host,
             port,
@@ -1463,7 +1719,7 @@ async fn forward_map_remote(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finalize_proxied_response(
+pub(crate) async fn finalize_proxied_response(
     upstream_res: Response<Incoming>,
     mut flow_ctx: FlowContext,
     flow_id: FlowId,
@@ -1542,6 +1798,10 @@ async fn finalize_proxied_response(
         true,
     );
     let side_tap = ChainedSideTap::combine(ai_tap, proto_tap);
+    let mirror_tap = ctx
+        .interceptor
+        .resolve_mirror_tap(&flow_ctx, &req_headers, &res_headers);
+    let side_tap = ChainedSideTap::combine(side_tap, mirror_tap);
 
     let res_recorder = ctx
         .storage
@@ -1600,7 +1860,7 @@ async fn finalize_proxied_response(
     Response::from_parts(res_parts, wrapped_body)
 }
 
-async fn prepare_request_body(
+pub(crate) async fn prepare_request_body(
     body: Incoming,
     flow_id: FlowId,
     meta: &FlowMeta,
@@ -1781,7 +2041,7 @@ fn maybe_serve_local_onboarding(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_websocket_plain_http(
+pub(crate) async fn forward_websocket_plain_http(
     proxy_req: ProxyRequest,
     client_upgrade_fut: Option<hyper::upgrade::OnUpgrade>,
     flow_ctx: FlowContext,
@@ -2015,20 +2275,74 @@ where
     tokio::join!(c2s, s2c)
 }
 
-fn is_websocket_upgrade_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_websocket_upgrade_request(headers: &HeaderMap) -> bool {
     headers
         .get(UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
 }
 
-fn strip_hop_by_hop_preserving_upgrade(headers: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop_preserving_upgrade(headers: &mut HeaderMap) {
     headers.remove("keep-alive");
     headers.remove("proxy-authenticate");
     headers.remove("proxy-authorization");
     headers.remove("te");
     headers.remove("trailers");
     headers.remove("transfer-encoding");
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_blocked_response(
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes: u64,
+    status: u16,
+    reason: &str,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    emit_synthetic_response_inner(
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes,
+        status,
+        "text/plain; charset=utf-8".to_string(),
+        Vec::new(),
+        Bytes::copy_from_slice(reason.as_bytes()),
+        false,
+        ctx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_synthetic_response_with_mirror(
+    flow_ctx: &FlowContext,
+    req_headers: &[HeaderPair],
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes: u64,
+    status: u16,
+    content_type: String,
+    extra_headers: Vec<HeaderPair>,
+    body: Bytes,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
+    ctx.interceptor
+        .maybe_mirror_bytes(flow_ctx, req_headers, &extra_headers, &body);
+    emit_synthetic_response_inner(
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes,
+        status,
+        content_type,
+        extra_headers,
+        body,
+        true,
+        ctx,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2043,14 +2357,43 @@ fn emit_synthetic_response(
     body: Bytes,
     ctx: &ProxyContext,
 ) -> ProxyResponse {
+    emit_synthetic_response_inner(
+        flow_id,
+        started_at_ms,
+        start,
+        req_bytes,
+        status,
+        content_type,
+        extra_headers,
+        body,
+        true,
+        ctx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_synthetic_response_inner(
+    flow_id: FlowId,
+    started_at_ms: u64,
+    start: Instant,
+    req_bytes: u64,
+    status: u16,
+    content_type: String,
+    extra_headers: Vec<HeaderPair>,
+    body: Bytes,
+    include_mock_header: bool,
+    ctx: &ProxyContext,
+) -> ProxyResponse {
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
 
     let mut builder = Response::builder()
         .status(status_code)
         .header(CONTENT_TYPE, content_type.as_str())
-        .header(CONTENT_LENGTH, body.len())
-        .header("X-OpenCharles-Mock", "map-local");
+        .header(CONTENT_LENGTH, body.len());
+    if include_mock_header {
+        builder = builder.header("X-OpenCharles-Mock", "map-local");
+    }
     for h in &extra_headers {
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(h.name.as_bytes()),
@@ -2132,7 +2475,7 @@ fn emit_synthetic_response(
     res
 }
 
-fn record_replay_nonce(
+pub(crate) fn record_replay_nonce(
     headers: &mut HeaderMap,
     flow_id: FlowId,
     replay_map: &parking_lot::Mutex<HashMap<String, FlowId>>,
@@ -2153,30 +2496,36 @@ async fn connect_target_tcp(
     port: u16,
     ctx: &ProxyContext,
 ) -> Result<TcpStream, OchError> {
+    let spoofed = ctx.interceptor.resolve_dns_spoof(host);
+    let dial_host = spoofed.as_deref().unwrap_or(host);
     let upstream_opt = ctx.upstream_proxy.read().clone();
     if let Some(proxy) = upstream_opt
-        && !UpstreamProxyConfig::should_bypass_target(host)
+        && !UpstreamProxyConfig::should_bypass_target(dial_host)
     {
-        return connect_via_upstream_proxy(&proxy, host, port).await;
+        return connect_via_upstream_proxy(&proxy, dial_host, port).await;
     }
-    connect_tcp(host, port).await
+    connect_tcp(dial_host, port).await
 }
 
-async fn send_plain_http_request(
+pub(crate) async fn send_plain_http_request(
     mut proxy_req: ProxyRequest,
     host: &str,
     port: u16,
     conn_shard: usize,
     ctx: &ProxyContext,
 ) -> Result<Response<Incoming>, String> {
+    let spoofed = ctx.interceptor.resolve_dns_spoof(host);
+    let dial_host = spoofed.as_deref().unwrap_or(host);
     let upstream_opt = ctx.upstream_proxy.read().clone();
-    let Some(proxy) = upstream_opt.filter(|_| !UpstreamProxyConfig::should_bypass_target(host))
-    else {
+    let active_proxy = upstream_opt.filter(|_| !UpstreamProxyConfig::should_bypass_target(dial_host));
+
+    if spoofed.is_none() && active_proxy.is_none() {
         return ctx.http_clients[conn_shard]
             .request(proxy_req)
             .await
             .map_err(|e| e.to_string());
-    };
+    }
+
     let authority = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else if port == 80 {
@@ -2184,6 +2533,42 @@ async fn send_plain_http_request(
     } else {
         format!("{host}:{port}")
     };
+
+    let Some(proxy) = active_proxy else {
+        // DNS Spoofing direct path: dial spoofed address while preserving original Host header.
+        let tcp = connect_proxy_tcp(dial_host, port)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !proxy_req.headers().contains_key(HOST)
+            && let Ok(hv) = HeaderValue::from_str(&authority)
+        {
+            proxy_req.headers_mut().insert(HOST, hv);
+        }
+        let pq = proxy_req
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+            .to_string();
+        if let Ok(origin_uri) = pq.parse::<Uri>() {
+            *proxy_req.uri_mut() = origin_uri;
+        }
+        let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .handshake(TokioIo::new(tcp))
+            .await
+            .map_err(|e| format!("spoofed upstream HTTP handshake failed: {e}"))?;
+        tokio::spawn(async move {
+            if let Err(err) = conn.await {
+                tracing::debug!(error = %err, "spoofed upstream HTTP connection ended");
+            }
+        });
+        return sender
+            .send_request(proxy_req)
+            .await
+            .map_err(|e| e.to_string());
+    };
+
     match proxy.scheme {
         UpstreamProxyScheme::Http => {
             let tcp = connect_proxy_tcp(&proxy.host, proxy.port)
@@ -2196,13 +2581,20 @@ async fn send_plain_http_request(
                     .headers_mut()
                     .insert(HeaderName::from_static("proxy-authorization"), hv);
             }
-            if proxy_req.uri().scheme().is_none() {
+            if proxy_req.uri().scheme().is_none() || spoofed.is_some() {
+                let target_auth = if dial_host.contains(':') && !dial_host.starts_with('[') {
+                    format!("[{dial_host}]:{port}")
+                } else if port == 80 {
+                    dial_host.to_string()
+                } else {
+                    format!("{dial_host}:{port}")
+                };
                 let pq = proxy_req
                     .uri()
                     .path_and_query()
                     .map(|p| p.as_str())
                     .unwrap_or("/");
-                if let Ok(abs_uri) = format!("http://{authority}{pq}").parse::<Uri>() {
+                if let Ok(abs_uri) = format!("http://{target_auth}{pq}").parse::<Uri>() {
                     *proxy_req.uri_mut() = abs_uri;
                 }
             }
@@ -2210,7 +2602,12 @@ async fn send_plain_http_request(
                 .preserve_header_case(true)
                 .handshake(TokioIo::new(tcp))
                 .await
-                .map_err(|e| format!("upstream HTTP proxy handshake failed: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "upstream HTTP proxy {} handshake failed: {e}",
+                        proxy.display_redacted()
+                    )
+                })?;
             tokio::spawn(async move {
                 if let Err(err) = conn.await {
                     tracing::debug!(error = %err, "upstream HTTP proxy connection ended");
@@ -2222,7 +2619,7 @@ async fn send_plain_http_request(
                 .map_err(|e| e.to_string())
         }
         UpstreamProxyScheme::Socks5 => {
-            let tcp = connect_via_upstream_proxy(&proxy, host, port)
+            let tcp = connect_via_upstream_proxy(&proxy, dial_host, port)
                 .await
                 .map_err(|e| e.to_string())?;
             if !proxy_req.headers().contains_key(HOST)
@@ -2243,7 +2640,12 @@ async fn send_plain_http_request(
                 .preserve_header_case(true)
                 .handshake(TokioIo::new(tcp))
                 .await
-                .map_err(|e| format!("upstream SOCKS5 HTTP handshake failed: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "upstream SOCKS5 proxy {} HTTP handshake failed: {e}",
+                        proxy.display_redacted()
+                    )
+                })?;
             tokio::spawn(async move {
                 if let Err(err) = conn.await {
                     tracing::debug!(error = %err, "upstream SOCKS5 HTTP connection ended");
@@ -2260,6 +2662,7 @@ async fn send_plain_http_request(
 fn resolve_plain_target(
     uri: &Uri,
     headers: &HeaderMap,
+    default_target: Option<&(String, u16)>,
 ) -> Result<(String, u16, String, Uri), String> {
     let path_and_query = uri
         .path_and_query()
@@ -2270,7 +2673,10 @@ fn resolve_plain_target(
     let (host, port) = if let Some(auth) = uri.authority() {
         parse_authority(auth.as_str(), 80)
     } else if let Some(host_val) = headers.get(HOST).and_then(|v| v.to_str().ok()) {
-        parse_authority(host_val, 80)
+        let fallback_port = default_target.map_or(80, |(_, p)| *p);
+        parse_authority(host_val, fallback_port)
+    } else if let Some((h, p)) = default_target {
+        (h.clone(), *p)
     } else {
         return Err("HTTP request missing target host".to_string());
     };
@@ -2308,7 +2714,7 @@ fn parse_authority(authority: &str, default_port: u16) -> (String, u16) {
     (trimmed.to_string(), default_port)
 }
 
-fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
     let mut dynamic_names = Vec::new();
     for val in headers.get_all(CONNECTION) {
         if let Ok(s) = val.to_str() {
@@ -2333,14 +2739,14 @@ fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
     headers.remove("upgrade");
 }
 
-fn extract_headers(headers: &HeaderMap) -> Vec<HeaderPair> {
+pub(crate) fn extract_headers(headers: &HeaderMap) -> Vec<HeaderPair> {
     headers
         .iter()
         .map(|(k, v)| HeaderPair::new(k.as_str(), v.to_str().unwrap_or("<binary>")))
         .collect()
 }
 
-fn format_version(version: Version) -> String {
+pub(crate) fn format_version(version: Version) -> String {
     match version {
         Version::HTTP_09 => "HTTP/0.9".to_string(),
         Version::HTTP_10 => "HTTP/1.0".to_string(),
@@ -2357,7 +2763,7 @@ fn empty_body() -> ProxyBody {
         .boxed()
 }
 
-fn simple_response(status: StatusCode, msg: &str) -> ProxyResponse {
+pub(crate) fn simple_response(status: StatusCode, msg: &str) -> ProxyResponse {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/plain; charset=utf-8")

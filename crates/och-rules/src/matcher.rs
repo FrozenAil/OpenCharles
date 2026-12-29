@@ -225,6 +225,39 @@ impl CompiledMatcher {
         self.body_contains.is_some() || self.body_regex.is_some()
     }
 
+    pub fn is_host_port_only(&self) -> bool {
+        self.methods.is_empty()
+            && self.path.is_none()
+            && self.query.is_none()
+            && self.header_name_lower.is_none()
+            && self.body_contains.is_none()
+            && self.body_regex.is_none()
+    }
+
+    pub fn matches_connect_host_port(&self, scheme: &str, host: &str, port: u16) -> bool {
+        if let Some(ref s) = self.scheme
+            && !scheme.eq_ignore_ascii_case(s)
+        {
+            return false;
+        }
+        if let Some(p) = self.port
+            && port != p
+        {
+            return false;
+        }
+        if let Some(ref host_pat) = self.host {
+            let norm_host = normalize_host(host);
+            let ok = match host_pat {
+                HostPattern::Glob(g) => g.is_match(&norm_host),
+                HostPattern::Regex(re) => re.is_match(&norm_host),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn matches(&self, input: &RequestMatchInput<'_>) -> bool {
         if let Some(ref scheme) = self.scheme
             && !input.scheme.eq_ignore_ascii_case(scheme)

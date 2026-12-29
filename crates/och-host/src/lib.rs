@@ -32,7 +32,7 @@ use och_proto::{
 };
 use och_proxy::{
     BreakpointQueue, ProxyConfig, ProxyExtensions, ProxyHandle, ProxyServer, REPLAY_NONCE_HEADER,
-    RuleBasedTrafficInterceptor, UpstreamProxyConfig,
+    ReverseProxyManager, RuleBasedTrafficInterceptor, UpstreamProxyConfig,
 };
 use och_redact::Redactor;
 use och_rules::{
@@ -67,11 +67,14 @@ pub use desktop_ops::{
 };
 pub use frame::{OCHV_HEADER_FLAG_EXT_V1_1, decode_viewport_frame, encode_viewport_frame};
 pub use och_proto::{
-    DecodedStatusDetail, GrpcStatusSummary, ProtoWorkspaceConfig, StreamFrameRecord, StreamSummary,
+    DecodedStatusDetail, FormField, FormUrlEncodedPayload, GraphQlOperation, GraphQlPayload,
+    GrpcStatusSummary, MessagePackPayload, MultipartFormPayload, MultipartPartInfo,
+    ProtoWorkspaceConfig, StreamFrameRecord, StreamSummary, StructuredBodyInspection,
+    StructuredBodyKind, inspect_body_bytes,
 };
 pub use och_proxy::{
     BreakpointBodyMode, BreakpointEdit, BreakpointPhase, BreakpointResolution,
-    PendingBreakpointInfo,
+    PendingBreakpointInfo, ReverseProxyStatus,
 };
 pub use och_script::{OCH_SCRIPT_DTS, ScriptLogEntry};
 pub use och_plugin::{
@@ -361,6 +364,8 @@ pub struct OpenCharlesHost {
     frame_tx: broadcast::Sender<Bytes>,
     ticker_shutdown_tx: watch::Sender<bool>,
     ticker_task: Option<JoinHandle<()>>,
+    rule_sync_task: Option<JoinHandle<()>>,
+    reverse_proxies: Arc<ReverseProxyManager>,
     proxy: Option<ProxyHandle>,
     mcp_server: OpenCharlesMcpServer,
     mcp_http: Option<McpHttpHandle>,
@@ -456,6 +461,18 @@ impl OpenCharlesHost {
         let allow_lan = Arc::new(AtomicBool::new(!listen_addr.ip().is_loopback()));
         let listen_addr_shared = Arc::new(RwLock::new(listen_addr));
 
+        let reverse_proxies = Arc::new(ReverseProxyManager::new(proxy.shared_context().clone()));
+        {
+            let cfg_snap = rules.get_config();
+            let _ = reverse_proxies
+                .sync_rules(
+                    cfg_snap.reverse_proxies_enabled,
+                    &cfg_snap.reverse_proxies,
+                    allow_lan.load(Ordering::Acquire),
+                )
+                .await;
+        }
+
         let bridge = Arc::new(HostBridgeImpl {
             listen_addr: Arc::clone(&listen_addr_shared),
             allow_lan: Arc::clone(&allow_lan),
@@ -490,6 +507,37 @@ impl OpenCharlesHost {
         let query_seq = Arc::new(AtomicU64::new(0));
         let (frame_tx, _rx) = broadcast::channel::<Bytes>(16);
         let (ticker_shutdown_tx, mut ticker_shutdown_rx) = watch::channel(false);
+
+        let mut rule_rev_rx = rules.subscribe_revisions();
+        let mut rule_sync_shutdown_rx = ticker_shutdown_tx.subscribe();
+        let sync_rules_ref = Arc::clone(&rules);
+        let sync_rp_ref = Arc::clone(&reverse_proxies);
+        let sync_lan_ref = Arc::clone(&allow_lan);
+        let rule_sync_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = rule_sync_shutdown_rx.changed() => {
+                        if *rule_sync_shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    changed = rule_rev_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let cfg_snap = sync_rules_ref.get_config();
+                        let _ = sync_rp_ref
+                            .sync_rules(
+                                cfg_snap.reverse_proxies_enabled,
+                                &cfg_snap.reverse_proxies,
+                                sync_lan_ref.load(Ordering::Acquire),
+                            )
+                            .await;
+                    }
+                }
+            }
+        });
 
         let ticker_storage = Arc::clone(&storage);
         let ticker_query = Arc::clone(&viewport_query);
@@ -550,6 +598,7 @@ impl OpenCharlesHost {
                 proto: Arc::clone(&proto),
                 frame_store: Arc::clone(&frame_store),
                 scripts: Arc::clone(&scripts),
+                reverse_proxies: Arc::clone(&reverse_proxies),
                 frame_tx: frame_tx.clone(),
                 current_frame: Arc::new(move || {
                     let q = c_query.read().clone();
@@ -589,6 +638,8 @@ impl OpenCharlesHost {
             frame_tx,
             ticker_shutdown_tx,
             ticker_task: Some(ticker_task),
+            rule_sync_task: Some(rule_sync_task),
+            reverse_proxies,
             proxy: Some(proxy),
             mcp_server,
             mcp_http,
@@ -610,6 +661,24 @@ impl OpenCharlesHost {
             .read()
             .as_ref()
             .map(UpstreamProxyConfig::raw_url)
+    }
+
+    pub fn upstream_proxy_redacted(&self) -> Option<String> {
+        self.upstream_proxy_shared
+            .read()
+            .as_ref()
+            .map(UpstreamProxyConfig::display_redacted)
+    }
+
+    pub async fn sync_reverse_proxies(&self) -> Result<Vec<ReverseProxyStatus>, OchError> {
+        let cfg = self.rules.get_config();
+        self.reverse_proxies
+            .sync_rules(cfg.reverse_proxies_enabled, &cfg.reverse_proxies, self.allow_lan())
+            .await
+    }
+
+    pub fn reverse_proxy_statuses(&self) -> Vec<ReverseProxyStatus> {
+        self.reverse_proxies.list_status()
     }
 
     pub fn set_upstream_proxy(&self, raw_url: Option<&str>) -> Result<Option<String>, OchError> {
@@ -711,6 +780,11 @@ impl OpenCharlesHost {
         *self.listen_addr_shared.write() = bound;
         self.allow_lan.store(allow_lan, Ordering::Release);
         self.proxy = Some(new_proxy);
+        let cfg_snap = self.rules.get_config();
+        let _ = self
+            .reverse_proxies
+            .sync_rules(cfg_snap.reverse_proxies_enabled, &cfg_snap.reverse_proxies, allow_lan)
+            .await;
         Ok(bound)
     }
 
@@ -956,8 +1030,12 @@ impl OpenCharlesHost {
             mcp.shutdown().await;
         }
         let _ = self.ticker_shutdown_tx.send(true);
+        self.reverse_proxies.shutdown_all().await;
         if let Some(proxy) = self.proxy.take() {
             proxy.shutdown().await;
+        }
+        if let Some(task) = self.rule_sync_task.take() {
+            let _ = task.await;
         }
         if let Some(ticker) = self.ticker_task.take() {
             let _ = ticker.await;

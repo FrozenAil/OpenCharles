@@ -59,13 +59,20 @@ pub fn run_rules(args: RulesArgs) -> i32 {
                 );
             }
             eprintln!(
-                "Imported: ssl_include={} ssl_exclude={} map_local={} map_remote={} rewrite_sets={} rewrite_actions={}",
+                "Imported: ssl_include={} ssl_exclude={} map_local={} map_remote={} rewrite_sets={} rewrite_actions={} block_list={} allow_list={} dns_spoof={} no_caching={} mirror={} reverse_proxies={} client_certs={}",
                 report.ssl_includes_imported,
                 report.ssl_excludes_imported,
                 report.map_local_imported,
                 report.map_remote_imported,
                 report.rewrite_sets_imported,
-                report.rewrite_actions_imported
+                report.rewrite_actions_imported,
+                report.block_list_imported,
+                report.allow_list_imported,
+                report.dns_spoofing_imported,
+                report.no_caching_imported,
+                report.mirror_imported,
+                report.reverse_proxies_imported,
+                report.client_certs_imported
             );
             for w in &report.warnings {
                 eprintln!("warning: {w}");

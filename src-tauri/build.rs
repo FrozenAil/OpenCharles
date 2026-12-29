@@ -5,7 +5,8 @@ fn ensure_sidecar_stub(bin_name: &str, target: &str) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let binaries_dir = manifest_dir.join("binaries");
     let _ = fs::create_dir_all(&binaries_dir);
-    let dest = binaries_dir.join(format!("{bin_name}-{target}"));
+    let ext = if target.contains("windows") { ".exe" } else { "" };
+    let dest = binaries_dir.join(format!("{bin_name}-{target}{ext}"));
     if dest.exists() {
         return;
     }
@@ -13,7 +14,7 @@ fn ensure_sidecar_stub(bin_name: &str, target: &str) {
         .join("..")
         .join("target")
         .join("release")
-        .join(bin_name);
+        .join(format!("{bin_name}{ext}"));
     if release_candidate.exists() {
         let _ = fs::copy(&release_candidate, &dest);
     } else {

@@ -41,6 +41,11 @@ static JSON_SECRET_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid JSON secret regex")
 });
 
+static URL_USERINFO_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)((?:https?|socks5h?)://[^/\s:@]+:)([^@\s/]+)(@)")
+        .expect("valid URL userinfo secret regex")
+});
+
 /// Deterministic short-hash redactor for headers and text bodies.
 ///
 /// Replaces sensitive values with `[REDACTED:<prefix>#<6hex>]` where `<6hex>` is the first
@@ -64,6 +69,14 @@ impl Redactor {
             let _ = write!(&mut hex6, "{b:02x}");
         }
         format!("[REDACTED:{prefix}#{hex6}]")
+    }
+
+    /// Classifies a secret value (`jwt`, `sk`, `ghp`, `akia`, `aiza`, or `default_prefix`)
+    /// and masks it deterministically.
+    pub fn redact_secret_auto(&self, secret: &str, default_prefix: &'static str) -> String {
+        let trimmed = secret.trim();
+        let prefix = classify_secret_prefix(trimmed, default_prefix);
+        Self::redact_secret(prefix, trimmed)
     }
 
     /// Redacts a single HTTP header value based on header name semantics.
@@ -93,9 +106,16 @@ impl Redactor {
             .collect()
     }
 
-    /// Redacts sensitive query parameters in a URL or path string while preserving parameter names.
+    /// Redacts sensitive query parameters and URL userinfo passwords while preserving parameter names.
     pub fn redact_url(&self, url_or_path: &str) -> String {
-        let out = QUERY_SECRET_RE.replace_all(url_or_path, |caps: &regex::Captures<'_>| {
+        let out = URL_USERINFO_SECRET_RE.replace_all(url_or_path, |caps: &regex::Captures<'_>| {
+            let val = &caps[2];
+            if is_already_redacted(val) {
+                return caps[0].to_string();
+            }
+            format!("{}{}{}", &caps[1], Self::redact_secret("secret", val), &caps[3])
+        });
+        let out = QUERY_SECRET_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
             let val = &caps[2];
             if is_already_redacted(val) {
                 return caps[0].to_string();
@@ -108,7 +128,14 @@ impl Redactor {
 
     /// Deterministically redacts secrets embedded in arbitrary text, URLs, or JSON bodies.
     pub fn redact_text(&self, input: &str) -> String {
-        let out = JSON_SECRET_FIELD_RE.replace_all(input, |caps: &regex::Captures<'_>| {
+        let out = URL_USERINFO_SECRET_RE.replace_all(input, |caps: &regex::Captures<'_>| {
+            let val = &caps[2];
+            if is_already_redacted(val) {
+                return caps[0].to_string();
+            }
+            format!("{}{}{}", &caps[1], Self::redact_secret("secret", val), &caps[3])
+        });
+        let out = JSON_SECRET_FIELD_RE.replace_all(&out, |caps: &regex::Captures<'_>| {
             let val = &caps[2];
             if is_already_redacted(val) {
                 return caps[0].to_string();
@@ -327,5 +354,18 @@ mod tests {
         assert!(redacted.contains("token=[REDACTED:aiza#"));
         assert!(redacted.contains("page=2"));
         assert_eq!(r.redact_url(&redacted), redacted);
+
+        let proxy_url = "socks5://alice:super-secret-pass@127.0.0.1:1080";
+        let redacted_proxy = r.redact_url(proxy_url);
+        assert!(!redacted_proxy.contains("super-secret-pass"));
+        assert!(redacted_proxy.starts_with("socks5://alice:[REDACTED:secret#"));
+        assert!(redacted_proxy.ends_with("@127.0.0.1:1080"));
+        assert_eq!(r.redact_url(&redacted_proxy), redacted_proxy);
+
+        let err_msg = "failed via http://bob:hunter2@proxy.corp:8080";
+        let redacted_msg = r.redact_text(err_msg);
+        assert!(!redacted_msg.contains("hunter2"));
+        assert!(redacted_msg.contains("http://bob:[REDACTED:secret#"));
+        assert_eq!(r.redact_text(&redacted_msg), redacted_msg);
     }
 }

@@ -26,7 +26,8 @@ use och_core::{
 use och_mcp::{ReplayFlowParams, ReplayHeaderOverride};
 use och_proto::{
     GrpcFrameDecoder, GrpcStatusSummary, ProtoService, StreamFrameRecord, StreamFrameStore,
-    decode_connect_stream, extract_grpc_status_summary,
+    StructuredBodyInspection, StructuredBodyKind, decode_connect_stream,
+    extract_grpc_status_summary, inspect_body_bytes,
 };
 use och_proxy::REPLAY_NONCE_HEADER;
 use och_storage::StorageEngine;
@@ -754,6 +755,17 @@ impl OpenCharlesHost {
             redacted,
         )
         .await
+    }
+
+    /// Parses Form-urlencoded, Multipart/form-data, GraphQL, MessagePack, JSON, text, or binary payloads.
+    pub async fn inspect_structured_body(
+        &self,
+        flow_id: FlowId,
+        part: BodyPart,
+        redacted: bool,
+    ) -> Result<StructuredBodyInspection, OchError> {
+        inspect_structured_body_with_deps(&self.storage, &self.redactor, flow_id, part, redacted)
+            .await
     }
 
     /// Reads paginated WebSocket/gRPC frames from hot RAM or L3 `.ochf`, optionally redacting previews.
@@ -1779,10 +1791,12 @@ pub(crate) fn redact_json_value(
                             | "internal_token"
                     )
                 {
-                    out.insert(
-                        k.clone(),
-                        serde_json::Value::String(redactor.redact_header_value(k, sv)),
-                    );
+                    let masked = if lower == "authorization" {
+                        redactor.redact_header_value(k, sv)
+                    } else {
+                        redactor.redact_secret_auto(sv, "secret")
+                    };
+                    out.insert(k.clone(), serde_json::Value::String(masked));
                 } else {
                     out.insert(k.clone(), redact_json_value(redactor, v));
                 }
@@ -1790,6 +1804,118 @@ pub(crate) fn redact_json_value(
             serde_json::Value::Object(out)
         }
         other => other.clone(),
+    }
+}
+
+pub(crate) async fn inspect_structured_body_with_deps(
+    storage: &StorageEngine,
+    redactor: &och_redact::Redactor,
+    flow_id: FlowId,
+    part: BodyPart,
+    redacted: bool,
+) -> Result<StructuredBodyInspection, OchError> {
+    const MAX_INSPECT_BYTES: usize = 8 * 1024 * 1024;
+    let mut detail = storage.get_flow_detail(flow_id).await?;
+    if detail.is_none() {
+        let _ = storage.flush().await;
+        detail = storage.get_flow_detail(flow_id).await?;
+    }
+    let Some(detail) = detail else {
+        return Err(OchError::storage(format!("flow {flow_id} not found")));
+    };
+    let (handle_opt, headers) = match part {
+        BodyPart::Request => (detail.request_body, detail.request_headers),
+        BodyPart::Response => (detail.response_body, detail.response_headers),
+    };
+    let content_type = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.as_str());
+
+    let (bytes, raw_size, truncated) = match handle_opt {
+        Some(ref handle) if handle.raw_size > 0 => {
+            let cap = (handle.raw_size as usize).min(MAX_INSPECT_BYTES);
+            let slice = storage.l3().read_slice(handle, 0, cap)?;
+            let is_trunc = handle.truncated || (slice.len() as u64) < handle.raw_size;
+            (slice, handle.raw_size, is_trunc)
+        }
+        _ => (Bytes::new(), 0, false),
+    };
+
+    let mut inspection = inspect_body_bytes(
+        &detail.summary.method,
+        content_type,
+        &bytes,
+        raw_size,
+        truncated,
+    );
+    if redacted {
+        redact_structured_body(&mut inspection, redactor);
+    }
+    Ok(inspection)
+}
+
+fn redact_structured_body(insp: &mut StructuredBodyInspection, redactor: &och_redact::Redactor) {
+    match &mut insp.body {
+        StructuredBodyKind::FormUrlEncoded(form) => {
+            for field in &mut form.fields {
+                let lower = field.name.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "password" | "passwd" | "secret" | "token" | "access_token" | "refresh_token"
+                        | "client_secret" | "api_key" | "api-key" | "apikey" | "authorization"
+                ) {
+                    field.value = och_redact::Redactor::redact_secret("secret", &field.value);
+                } else {
+                    field.value = redactor.redact_text(&field.value);
+                }
+            }
+        }
+        StructuredBodyKind::MultipartForm(mp) => {
+            for part in &mut mp.parts {
+                for h in &mut part.headers {
+                    h.value = redactor.redact_header_value(&h.name, &h.value);
+                }
+                if !part.is_binary {
+                    let is_secret_field = part.name.as_deref().is_some_and(|n| {
+                        matches!(
+                            n.to_ascii_lowercase().as_str(),
+                            "password" | "secret" | "token" | "api_key" | "client_secret"
+                        )
+                    });
+                    if is_secret_field {
+                        part.preview = och_redact::Redactor::redact_secret("secret", &part.preview);
+                    } else {
+                        part.preview = redactor.redact_text(&part.preview);
+                    }
+                }
+            }
+        }
+        StructuredBodyKind::GraphQl(gql) => {
+            gql.query = redactor.redact_text(&gql.query);
+            if let Some(ref vars) = gql.variables {
+                gql.variables = Some(redact_json_value(redactor, vars));
+            }
+            for item in &mut gql.batch_items {
+                item.query = redactor.redact_text(&item.query);
+                if let Some(ref vars) = item.variables {
+                    item.variables = Some(redact_json_value(redactor, vars));
+                }
+                if let Some(ref ext) = item.extensions {
+                    item.extensions = Some(redact_json_value(redactor, ext));
+                }
+            }
+        }
+        StructuredBodyKind::MessagePack(mp) => {
+            mp.decoded_json = redact_json_value(redactor, &mp.decoded_json);
+        }
+        StructuredBodyKind::Json { value } => {
+            *value = redact_json_value(redactor, value);
+        }
+        StructuredBodyKind::PlainText { text } => {
+            *text = redactor.redact_text(text);
+        }
+        StructuredBodyKind::Binary { .. } => {}
     }
 }
 

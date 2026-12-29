@@ -8,9 +8,9 @@ Run `COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm gen:licenses` to regenerate
 
 | Ecosystem | Source | Packages | Copyleft Violations |
 | :--- | :--- | ---: | ---: |
-| Rust (Cargo) | `Cargo.lock` (`--all-features`) | 683 | 0 |
+| Rust (Cargo) | `Cargo.lock` (`--all-features`) | 685 | 0 |
 | JavaScript (npm) | `pnpm-lock.yaml` (all OS targets) | 218 | 0 |
-| **Total** | — | **901** | **0** |
+| **Total** | — | **903** | **0** |
 
 ## Multi-Licensing Elections
 
@@ -26,7 +26,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | SPDX Expression | Count |
 | :--- | ---: |
 | `MIT OR Apache-2.0` | 281 |
-| `MIT` | 157 |
+| `MIT` | 159 |
 | `Apache-2.0 OR MIT` | 61 |
 | `Apache-2.0 WITH LLVM-exception` | 31 |
 | `MIT/Apache-2.0` | 22 |
@@ -84,7 +84,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `BlueOak-1.0.0` | 1 |
 | `CC0-1.0` | 1 |
 
-## Rust Dependencies (683)
+## Rust Dependencies (685)
 
 | Crate | Version | License | Notes |
 | :--- | :--- | :--- | :--- |
@@ -492,6 +492,8 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `ring` | `0.17.14` | `Apache-2.0 AND ISC` |  |
 | `rmcp` | `3.17.0` | `Apache-2.0` |  |
 | `rmcp-macros` | `3.17.0` | `Apache-2.0` |  |
+| `rmp` | `0.8.15` | `MIT` |  |
+| `rmp-serde` | `1.3.1` | `MIT` |  |
 | `roxmltree` | `0.21.3` | `MIT OR Apache-2.0` |  |
 | `rquickjs` | `0.15.0` | `MIT` |  |
 | `rquickjs-core` | `0.15.0` | `MIT` |  |

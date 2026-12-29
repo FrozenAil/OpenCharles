@@ -68,15 +68,25 @@ async function detectHostTriple(): Promise<string> {
 }
 
 export async function prepareSidecars(targetOverride?: string | null): Promise<void> {
-  const target = targetOverride?.trim() || (await detectHostTriple());
+  const explicitTarget = targetOverride?.trim() || null;
+  const target = explicitTarget || (await detectHostTriple());
   const skipBuild = process.argv.includes("--no-build");
   const isWin = target.includes("windows");
   const ext = isWin ? ".exe" : "";
 
   if (!skipBuild) {
+    const targetArgs = explicitTarget ? ["--target", explicitTarget] : [];
     if (isWin) {
       process.stdout.write(`Building release sidecars (och, och-watchdog) for ${target}...\n`);
-      await runInherit("cargo", ["build", "--release", "--bin", "och", "--bin", "och-watchdog"]);
+      await runInherit("cargo", [
+        "build",
+        "--release",
+        ...targetArgs,
+        "--bin",
+        "och",
+        "--bin",
+        "och-watchdog",
+      ]);
     } else {
       process.stdout.write(
         `Building release sidecars (och-sidecar, och-watchdog) for ${target}...\n`,
@@ -84,6 +94,7 @@ export async function prepareSidecars(targetOverride?: string | null): Promise<v
       await runInherit("cargo", [
         "build",
         "--release",
+        ...targetArgs,
         "--bin",
         "och-sidecar",
         "--bin",
@@ -93,7 +104,9 @@ export async function prepareSidecars(targetOverride?: string | null): Promise<v
   }
 
   const repoRoot = process.cwd();
-  const srcDir = path.join(repoRoot, "target", "release");
+  const srcDir = explicitTarget
+    ? path.join(repoRoot, "target", explicitTarget, "release")
+    : path.join(repoRoot, "target", "release");
   const destDir = path.join(repoRoot, "src-tauri", "binaries");
   fs.mkdirSync(destDir, { recursive: true });
 

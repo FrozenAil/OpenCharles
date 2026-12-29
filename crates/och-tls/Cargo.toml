@@ -15,5 +15,6 @@ webpki-roots.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 md-5.workspace = true
+sha2.workspace = true
 async-trait.workspace = true
 parking_lot.workspace = true

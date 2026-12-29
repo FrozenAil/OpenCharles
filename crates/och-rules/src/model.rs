@@ -23,6 +23,199 @@ fn default_script_timeout_ms() -> u32 {
     250
 }
 
+fn default_status_403() -> u16 {
+    403
+}
+
+fn default_block_message() -> String {
+    "Blocked by OpenCharles".to_string()
+}
+
+fn default_scheme_http() -> String {
+    "http".to_string()
+}
+
+pub const DEFAULT_MIRROR_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+fn default_mirror_max_file_bytes() -> u64 {
+    DEFAULT_MIRROR_MAX_FILE_BYTES
+}
+
+/// Action taken when a Block List rule (or Allow List rejection) matches a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockAction {
+    RejectStatus {
+        #[serde(default = "default_status_403")]
+        status_code: u16,
+        #[serde(default = "default_block_message")]
+        message: String,
+    },
+    CloseConnection,
+}
+
+impl Default for BlockAction {
+    fn default() -> Self {
+        Self::RejectStatus {
+            status_code: default_status_403(),
+            message: default_block_message(),
+        }
+    }
+}
+
+/// Blacklist rule blocking matching requests (evaluated before Allow List and normal pipeline).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockListRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub matcher: RuleMatcher,
+    #[serde(default)]
+    pub action: BlockAction,
+}
+
+/// Whitelist rule permitting matching requests when Allow List is enabled and non-empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowListRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub matcher: RuleMatcher,
+}
+
+/// No Caching tool configuration (global toggle or scoped host list).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoCachingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub only_selected_hosts: bool,
+    #[serde(default)]
+    pub selected_hosts: Vec<LocationPattern>,
+}
+
+impl NoCachingConfig {
+    pub fn global(enabled: bool) -> Self {
+        Self {
+            enabled,
+            only_selected_hosts: false,
+            selected_hosts: Vec::new(),
+        }
+    }
+
+    pub fn for_hosts(hosts: Vec<LocationPattern>) -> Self {
+        Self {
+            enabled: true,
+            only_selected_hosts: true,
+            selected_hosts: hosts,
+        }
+    }
+}
+
+/// Local DNS/Host override entry redirecting TCP dial address while keeping Host header & SNI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsSpoofRule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub host: String,
+    pub address: String,
+}
+
+/// Collection of DNS Spoofing rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsSpoofingConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub rules: Vec<DnsSpoofRule>,
+}
+
+impl Default for DnsSpoofingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// Host/Path filter rule controlling which responses are mirrored to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub matcher: RuleMatcher,
+}
+
+/// Mirror tool configuration asynchronously writing response bodies to disk off the Tokio hot path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub only_selected_locations: bool,
+    #[serde(default)]
+    pub rules: Vec<MirrorRule>,
+    #[serde(default = "default_mirror_max_file_bytes")]
+    pub max_file_bytes: u64,
+}
+
+impl Default for MirrorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            output_dir: None,
+            only_selected_locations: false,
+            rules: Vec::new(),
+            max_file_bytes: DEFAULT_MIRROR_MAX_FILE_BYTES,
+        }
+    }
+}
+
+/// Local reverse proxy listener mapping `local_port` to an upstream `remote_scheme://remote_host:remote_port`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReverseProxyRule {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub local_port: u16,
+    #[serde(default = "default_scheme_http")]
+    pub remote_scheme: String,
+    pub remote_host: String,
+    pub remote_port: u16,
+    #[serde(default)]
+    pub preserve_host: bool,
+}
+
+/// Per-host mTLS client certificate rule using pure-Rust PEM cert + private key loading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCertRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_pem: Option<String>,
+}
+
 /// Map Local rule serving a local file/directory or inline response directly from OpenCharles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapLocalRule {
@@ -212,6 +405,13 @@ pub enum RuleToolKind {
     Breakpoints,
     Throttle,
     Scripts,
+    BlockList,
+    AllowList,
+    NoCaching,
+    DnsSpoofing,
+    Mirror,
+    ReverseProxies,
+    ClientCertificates,
 }
 
 /// Complete persisted declarative ruleset.
@@ -245,6 +445,30 @@ pub struct RuleSetConfig {
     pub scripts_enabled: bool,
     #[serde(default)]
     pub scripts: Vec<ScriptRule>,
+    #[serde(default = "default_true")]
+    pub block_list_enabled: bool,
+    #[serde(default)]
+    pub block_list: Vec<BlockListRule>,
+    #[serde(default)]
+    pub allow_list_enabled: bool,
+    #[serde(default)]
+    pub allow_list_action: BlockAction,
+    #[serde(default)]
+    pub allow_list: Vec<AllowListRule>,
+    #[serde(default)]
+    pub no_caching: NoCachingConfig,
+    #[serde(default)]
+    pub dns_spoofing: DnsSpoofingConfig,
+    #[serde(default)]
+    pub mirror: MirrorConfig,
+    #[serde(default = "default_true")]
+    pub reverse_proxies_enabled: bool,
+    #[serde(default)]
+    pub reverse_proxies: Vec<ReverseProxyRule>,
+    #[serde(default = "default_true")]
+    pub client_certificates_enabled: bool,
+    #[serde(default)]
+    pub client_certificates: Vec<ClientCertRule>,
 }
 
 impl Default for RuleSetConfig {
@@ -264,6 +488,18 @@ impl Default for RuleSetConfig {
             throttle: ThrottleConfig::default(),
             scripts_enabled: true,
             scripts: Vec::new(),
+            block_list_enabled: true,
+            block_list: Vec::new(),
+            allow_list_enabled: false,
+            allow_list_action: BlockAction::default(),
+            allow_list: Vec::new(),
+            no_caching: NoCachingConfig::default(),
+            dns_spoofing: DnsSpoofingConfig::default(),
+            mirror: MirrorConfig::default(),
+            reverse_proxies_enabled: true,
+            reverse_proxies: Vec::new(),
+            client_certificates_enabled: true,
+            client_certificates: Vec::new(),
         }
     }
 }
@@ -281,4 +517,14 @@ pub enum RuleEntry {
     Throttle(ThrottleRule),
     ThrottleSettings(ThrottleConfig),
     Script(ScriptRule),
+    BlockList(BlockListRule),
+    AllowList(AllowListRule),
+    AllowListSettings { enabled: bool, action: BlockAction },
+    NoCachingSettings(NoCachingConfig),
+    DnsSpoof(DnsSpoofRule),
+    DnsSpoofingSettings(DnsSpoofingConfig),
+    Mirror(MirrorRule),
+    MirrorSettings(MirrorConfig),
+    ReverseProxy(ReverseProxyRule),
+    ClientCert(ClientCertRule),
 }

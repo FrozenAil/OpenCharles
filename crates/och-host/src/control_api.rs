@@ -17,8 +17,10 @@ use och_ai::{AiTraceFilter, AiTraceStore, diff_prompts};
 use och_cert::CertificateAuthority;
 use och_core::{BodyPart, FlowId, OchError, ViewportQuery, now_epoch_ms};
 use och_mcp::ReplayFlowParams;
-use och_proto::{ProtoService, StreamFrameStore};
-use och_proxy::{BreakpointEdit, BreakpointQueue, BreakpointResolution, UpstreamProxyConfig};
+use och_proto::{ProtoService, StreamFrameStore, StructuredBodyInspection};
+use och_proxy::{
+    BreakpointEdit, BreakpointQueue, BreakpointResolution, ReverseProxyManager, UpstreamProxyConfig,
+};
 use och_redact::Redactor;
 use och_rules::{RuleEngine, RuleEntry, RuleToolKind, SslProxyingConfig};
 use och_script::ScriptPool;
@@ -33,7 +35,7 @@ use tokio::sync::{broadcast, watch};
 use crate::desktop_ops::{
     BlobWindow, CasBlobWindow, ComposeDraft, build_ca_trust_info, build_lan_pairing_info,
     compose_init_with_deps, execute_compose_draft_wrapper, export_curl_with_deps,
-    inspect_grpc_flow_with_deps, read_stream_frames_with_deps,
+    inspect_grpc_flow_with_deps, inspect_structured_body_with_deps, read_stream_frames_with_deps,
 };
 use crate::execute_replay_flow;
 
@@ -72,6 +74,7 @@ pub struct ControlApiState {
     pub proto: Arc<ProtoService>,
     pub frame_store: Arc<StreamFrameStore>,
     pub scripts: Arc<ScriptPool>,
+    pub reverse_proxies: Arc<ReverseProxyManager>,
     pub frame_tx: broadcast::Sender<Bytes>,
     pub current_frame: Arc<dyn Fn() -> Bytes + Send + Sync>,
 }
@@ -351,6 +354,27 @@ impl RemoteDaemonClient {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(bytes.len() as u64);
         Ok(CasBlobWindow { bytes, total_size })
+    }
+
+    pub async fn inspect_structured_body(
+        &self,
+        flow_id: FlowId,
+        part: BodyPart,
+        redacted: bool,
+    ) -> Result<StructuredBodyInspection, OchError> {
+        let part_str = match part {
+            BodyPart::Request => "request",
+            BodyPart::Response => "response",
+        };
+        self.post_rpc(
+            "body_inspect_structured",
+            &json!({
+                "flow_id": flow_id.as_u64(),
+                "part": part_str,
+                "redacted": redacted,
+            }),
+        )
+        .await
     }
 }
 
@@ -803,6 +827,39 @@ async fn dispatch_rpc(
                 Err(e) => json_response(StatusCode::NOT_FOUND, &json!({ "error": e.to_string() })),
             }
         }
+        "body_inspect_structured" => {
+            let flow_id = params.get("flow_id").and_then(Value::as_u64).unwrap_or(0);
+            let part = match params
+                .get("part")
+                .and_then(Value::as_str)
+                .unwrap_or("response")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "request" | "req" => BodyPart::Request,
+                _ => BodyPart::Response,
+            };
+            let redacted = params
+                .get("redacted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match inspect_structured_body_with_deps(
+                &state.storage,
+                &redactor,
+                FlowId(flow_id),
+                part,
+                redacted,
+            )
+            .await
+            {
+                Ok(info) => json_response(StatusCode::OK, &info),
+                Err(e) => json_response(StatusCode::NOT_FOUND, &json!({ "error": e.to_string() })),
+            }
+        }
+        "reverse_proxies_status" => json_response(
+            StatusCode::OK,
+            &json!({ "reverse_proxies": state.reverse_proxies.list_status() }),
+        ),
         "ca_trust_info" => {
             json_response(StatusCode::OK, &build_ca_trust_info(&state.ca, &state.ca_cert_path))
         }

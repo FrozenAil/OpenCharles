@@ -112,6 +112,8 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 protox = { version = "0.10", default-features = false }
+rmp = "0.8"
+rmp-serde = "1.3"
 flate2 = "1.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["stream", "handshake"] }
 rquickjs = { version = "0.15", default-features = false, features = [

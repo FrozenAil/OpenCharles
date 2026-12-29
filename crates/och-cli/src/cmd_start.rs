@@ -29,6 +29,10 @@ pub struct StartArgs {
 
     #[arg(long)]
     pub mcp_discovery: Option<PathBuf>,
+
+    /// Upstream proxy URL (e.g. http://user:pass@127.0.0.1:7897 or socks5://user:pass@127.0.0.1:1080)
+    #[arg(long)]
+    pub upstream_proxy: Option<String>,
 }
 
 pub async fn run_start(args: StartArgs) -> i32 {
@@ -41,6 +45,7 @@ pub async fn run_start(args: StartArgs) -> i32 {
         import_charles_xml_path: args.import_charles,
         mcp_http_addr: args.mcp_http,
         mcp_discovery_path: args.mcp_discovery,
+        upstream_proxy: args.upstream_proxy,
         ..HostConfig::default()
     };
 

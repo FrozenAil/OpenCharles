@@ -122,6 +122,12 @@ async fn serve_raw_http1_stream<S>(
         if content_length > 0 && reader.read_exact(&mut body).await.is_err() {
             break;
         }
+        let client_wants_close = headers.iter().any(|h| {
+            h.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("connection")
+                    && v.split(',').any(|tok| tok.trim().eq_ignore_ascii_case("close"))
+            })
+        });
         seen_raw_headers.lock().await.extend(headers);
 
         let body_str = String::from_utf8_lossy(&body);
@@ -130,6 +136,11 @@ async fn serve_raw_http1_stream<S>(
             request_line.trim(),
             body_str
         );
+        let conn_hdr = if client_wants_close {
+            "close"
+        } else {
+            "keep-alive"
+        };
         let alt_svc_hdr = if include_alt_svc {
             "Alt-Svc: h3=\":443\"; ma=86400\r\n"
         } else {
@@ -141,7 +152,7 @@ async fn serve_raw_http1_stream<S>(
              X-Server-MixedCase: Kept-Intact\r\n\
              {alt_svc_hdr}\
              Content-Length: {}\r\n\
-             Connection: keep-alive\r\n\
+             Connection: {conn_hdr}\r\n\
              \r\n\
              {}",
             resp_body.len(),
@@ -151,6 +162,10 @@ async fn serve_raw_http1_stream<S>(
             break;
         }
         let _ = reader.get_mut().flush().await;
+        if client_wants_close {
+            let _ = reader.get_mut().shutdown().await;
+            break;
+        }
     }
 }
 
@@ -205,7 +220,10 @@ async fn wait_for_flows(storage: &StorageEngine, expected: usize) {
             let done = storage
                 .list_summaries()
                 .iter()
-                .filter(|s| matches!(s.state, FlowState::Completed | FlowState::Tunneled))
+                .filter(|s| {
+                    s.state == FlowState::Completed
+                        || (s.state == FlowState::Tunneled && (s.req_bytes > 0 || s.res_bytes > 0))
+                })
                 .count();
             if done >= expected {
                 return;
@@ -416,6 +434,7 @@ async fn e2e_https_passthrough_tunnel_records_bytes_without_mitm() {
     let (status_line, _, body) = read_raw_http_response(&mut reader).await;
     assert!(status_line.starts_with("HTTP/1.1 200"));
     assert!(body.contains("/tunnel"));
+    let _ = reader.get_mut().shutdown().await;
     drop(reader);
 
     wait_for_flows(&storage, 1).await;

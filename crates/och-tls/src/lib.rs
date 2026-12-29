@@ -6,7 +6,10 @@ pub mod upstream;
 pub use downstream::{DownstreamTlsAcceptor, DynamicSniCertResolver};
 pub use sniffer::{ClientHelloInfo, ClientHelloSniffer, is_grease, parse_client_hello};
 pub use stream::PrefixedStream;
-pub use upstream::{AsyncIoStream, RustlsUpstreamProvider, UpstreamTlsConnection, UpstreamTlsProvider};
+pub use upstream::{
+    AsyncIoStream, ClientCertIdentity, RustlsUpstreamProvider, UpstreamTlsConnection,
+    UpstreamTlsProvider,
+};
 
 #[cfg(test)]
 mod tests {

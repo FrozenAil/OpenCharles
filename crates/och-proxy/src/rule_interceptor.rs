@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -7,10 +8,16 @@ use http::header::{ALT_SVC, CONTENT_LENGTH, HOST, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
 use och_core::{FlowLifecycleEvent, HeaderPair, InterceptDecision, OchError, ROW_FLAG_HAS_RULE_HIT};
-use och_rules::{CompiledThrottleHandle, RequestMatchInput, RuleEngine, SslDecision};
+use och_rules::{
+    AccessControlDecision, BlockAction, CompiledRuleSet, CompiledThrottleHandle, RequestMatchInput,
+    RuleEngine, SslDecision,
+};
 use och_script::{ScriptOutcome, ScriptPool, ScriptRequestInput, ScriptResponseInput};
 use och_storage::StorageSink;
+use och_tls::ClientCertIdentity;
+use parking_lot::RwLock;
 
+use crate::body::BodySideTap;
 use crate::breakpoint::{
     BreakpointPhase, BreakpointQueue, BreakpointResolution, apply_body_edit_protocol_fixups,
     decode_edit_body, merge_headers_safe,
@@ -19,6 +26,7 @@ use crate::interceptor::{
     ConnectContext, FlowContext, ProxyBody, ProxyRequest, ProxyResponse, RuleVerdict,
     TrafficInterceptor,
 };
+use crate::mirror::{MirrorResponseTap, spawn_mirror_bytes};
 
 const MAX_REWRITE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SCRIPT_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -31,6 +39,7 @@ pub struct RuleBasedTrafficInterceptor {
     scripts: Option<Arc<ScriptPool>>,
     breakpoints: Option<Arc<BreakpointQueue>>,
     storage: Option<Arc<dyn StorageSink>>,
+    client_cert_cache: RwLock<HashMap<(u64, String), Arc<ClientCertIdentity>>>,
 }
 
 impl RuleBasedTrafficInterceptor {
@@ -41,6 +50,7 @@ impl RuleBasedTrafficInterceptor {
             scripts: None,
             breakpoints: None,
             storage: None,
+            client_cert_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -51,6 +61,7 @@ impl RuleBasedTrafficInterceptor {
             scripts: None,
             breakpoints: None,
             storage: None,
+            client_cert_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -109,26 +120,58 @@ impl TrafficInterceptor for RuleBasedTrafficInterceptor {
         let sni = ctx.tls.as_ref().and_then(|t| t.sni.as_deref());
         let primary = sni.unwrap_or(&ctx.target_host);
         let d_primary = self.rules.decide_ssl_proxying(primary, ctx.target_port);
-        if d_primary == SslDecision::BypassPinned {
-            return InterceptDecision::TunnelPinned;
-        }
-        if sni.is_some() {
+        let mut decision = if d_primary == SslDecision::BypassPinned {
+            InterceptDecision::TunnelPinned
+        } else if sni.is_some() {
             let d_target = self
                 .rules
                 .decide_ssl_proxying(&ctx.target_host, ctx.target_port);
             if d_target == SslDecision::BypassPinned {
-                return InterceptDecision::TunnelPinned;
+                InterceptDecision::TunnelPinned
+            } else if d_primary == SslDecision::Mitm || d_target == SslDecision::Mitm {
+                InterceptDecision::MitmInspect
+            } else {
+                InterceptDecision::Tunnel
             }
-            if d_primary == SslDecision::Mitm || d_target == SslDecision::Mitm {
-                return InterceptDecision::MitmInspect;
+        } else {
+            match d_primary {
+                SslDecision::Mitm => InterceptDecision::MitmInspect,
+                SslDecision::Bypass => InterceptDecision::Tunnel,
+                SslDecision::BypassPinned => InterceptDecision::TunnelPinned,
             }
-            return InterceptDecision::Tunnel;
+        };
+
+        let snap = self.rules.snapshot();
+        if snap.has_access_control {
+            let will_mitm = matches!(decision, InterceptDecision::MitmInspect);
+            let ac = snap.evaluate_connect_access_control(primary, ctx.target_port, will_mitm);
+            let ac = match ac {
+                AccessControlDecision::Allow if sni.is_some() && primary != ctx.target_host => {
+                    snap.evaluate_connect_access_control(&ctx.target_host, ctx.target_port, will_mitm)
+                }
+                other => other,
+            };
+            match ac {
+                AccessControlDecision::Allow => {}
+                AccessControlDecision::BlockedByBlockList { action, .. }
+                | AccessControlDecision::BlockedByAllowList { action } => {
+                    decision = match action {
+                        BlockAction::RejectStatus {
+                            status_code,
+                            message,
+                        } => InterceptDecision::Block {
+                            status: status_code,
+                            reason: message,
+                        },
+                        BlockAction::CloseConnection => InterceptDecision::Block {
+                            status: 0,
+                            reason: "connection closed by access control rule".to_string(),
+                        },
+                    };
+                }
+            }
         }
-        match d_primary {
-            SslDecision::Mitm => InterceptDecision::MitmInspect,
-            SslDecision::Bypass => InterceptDecision::Tunnel,
-            SslDecision::BypassPinned => InterceptDecision::TunnelPinned,
-        }
+        decision
     }
 
     fn on_tls_handshake_failure(&self, host: &str, error: &str) -> bool {
@@ -141,6 +184,113 @@ impl TrafficInterceptor for RuleBasedTrafficInterceptor {
 
     fn resolve_throttle(&self, host: &str, port: u16) -> Option<Arc<CompiledThrottleHandle>> {
         self.rules.snapshot().resolve_throttle(host, port)
+    }
+
+    fn resolve_dns_spoof(&self, host: &str) -> Option<String> {
+        self.rules.snapshot().resolve_dns_spoof(host)
+    }
+
+    fn resolve_client_cert(&self, host: &str, port: u16) -> Option<Arc<ClientCertIdentity>> {
+        let snap = self.rules.snapshot();
+        if !snap.has_client_certs {
+            return None;
+        }
+        let rule = snap.resolve_client_cert_rule(host, port)?;
+        let cache_key = (snap.revision, rule.id.clone());
+        if let Some(cached) = self.client_cert_cache.read().get(&cache_key) {
+            return Some(Arc::clone(cached));
+        }
+        let loaded = match (&rule.cert_pem, &rule.key_pem, &rule.cert_path, &rule.key_path) {
+            (Some(cert_pem), Some(key_pem), _, _) => {
+                ClientCertIdentity::from_pem(cert_pem.as_bytes(), key_pem.as_bytes())
+            }
+            (Some(cert_pem), None, _, _) => ClientCertIdentity::from_combined_pem(cert_pem.as_bytes()),
+            (_, _, Some(cert_path), key_path) => {
+                ClientCertIdentity::from_paths(cert_path, key_path.as_deref())
+            }
+            _ => return None,
+        };
+        match loaded {
+            Ok(identity) => {
+                let arc = Arc::new(identity);
+                let mut guard = self.client_cert_cache.write();
+                if guard.len() > 128 {
+                    guard.clear();
+                }
+                guard.insert(cache_key, Arc::clone(&arc));
+                Some(arc)
+            }
+            Err(err) => {
+                tracing::warn!(rule_id = %rule.id, host = %host, error = %err, "failed to load mTLS client certificate");
+                None
+            }
+        }
+    }
+
+    fn resolve_mirror_tap(
+        &self,
+        ctx: &FlowContext,
+        req_headers: &[HeaderPair],
+        res_headers: &[HeaderPair],
+    ) -> Option<Box<dyn BodySideTap>> {
+        let snap = self.rules.snapshot();
+        if !snap.has_mirror {
+            return None;
+        }
+        let (path, query) = split_path_query(&ctx.meta.path);
+        let input = RequestMatchInput {
+            scheme: &ctx.meta.scheme,
+            method: &ctx.meta.method,
+            host: &ctx.meta.host,
+            port: ctx.meta.port,
+            path: &path,
+            query: &query,
+            headers: req_headers,
+            body: None,
+        };
+        let (out_dir, max_bytes) = snap.resolve_mirror_target(&input)?;
+        MirrorResponseTap::maybe_create(
+            &out_dir,
+            max_bytes,
+            ctx.meta.id,
+            &ctx.meta.host,
+            &ctx.meta.path,
+            res_headers,
+        )
+    }
+
+    fn maybe_mirror_bytes(
+        &self,
+        ctx: &FlowContext,
+        req_headers: &[HeaderPair],
+        _res_headers: &[HeaderPair],
+        body: &Bytes,
+    ) {
+        let snap = self.rules.snapshot();
+        if !snap.has_mirror {
+            return;
+        }
+        let (path, query) = split_path_query(&ctx.meta.path);
+        let input = RequestMatchInput {
+            scheme: &ctx.meta.scheme,
+            method: &ctx.meta.method,
+            host: &ctx.meta.host,
+            port: ctx.meta.port,
+            path: &path,
+            query: &query,
+            headers: req_headers,
+            body: None,
+        };
+        if let Some((out_dir, max_bytes)) = snap.resolve_mirror_target(&input) {
+            spawn_mirror_bytes(
+                &out_dir,
+                max_bytes,
+                ctx.meta.id,
+                &ctx.meta.host,
+                &ctx.meta.path,
+                body.clone(),
+            );
+        }
     }
 
     async fn on_request(
@@ -159,6 +309,56 @@ impl TrafficInterceptor for RuleBasedTrafficInterceptor {
         let mut port = ctx.meta.port;
         let mut method = ctx.meta.method.clone();
         let mut headers = extract_header_pairs(req.headers());
+
+        // Stage 0a: Block List & Allow List (strict priority: Block > Allow > Normal Pipeline)
+        if snap.has_access_control {
+            let ac_input = RequestMatchInput {
+                scheme: &scheme,
+                method: &method,
+                host: &host,
+                port,
+                path: &path,
+                query: &query,
+                headers: &headers,
+                body: None,
+            };
+            match snap.evaluate_access_control(&ac_input) {
+                AccessControlDecision::Allow => {}
+                AccessControlDecision::BlockedByBlockList { action, .. } => {
+                    self.emit_rule_hit(ctx, "Block List", false, None);
+                    return Ok(match action {
+                        BlockAction::RejectStatus {
+                            status_code,
+                            message,
+                        } => RuleVerdict::RespondImmediate {
+                            status: status_code,
+                            reason: message,
+                        },
+                        BlockAction::CloseConnection => RuleVerdict::CloseConnection,
+                    });
+                }
+                AccessControlDecision::BlockedByAllowList { action } => {
+                    self.emit_rule_hit(ctx, "Allow List", false, None);
+                    return Ok(match action {
+                        BlockAction::RejectStatus {
+                            status_code,
+                            message,
+                        } => RuleVerdict::RespondImmediate {
+                            status: status_code,
+                            reason: message,
+                        },
+                        BlockAction::CloseConnection => RuleVerdict::CloseConnection,
+                    });
+                }
+            }
+        }
+
+        // Stage 0b: No Caching (Request)
+        if snap.should_disable_cache(&host, port) {
+            CompiledRuleSet::apply_request_no_caching(&mut headers);
+            replace_header_map(req.headers_mut(), &headers);
+            self.emit_rule_hit(ctx, "No Caching", false, Some(&headers));
+        }
 
         let mut body_text: Option<String> = None;
         let mut collected_body = false;
@@ -451,6 +651,13 @@ impl TrafficInterceptor for RuleBasedTrafficInterceptor {
         let (path, query) = split_path_query(&ctx.meta.path);
         let mut status = res.status().as_u16();
         let mut headers = extract_header_pairs(res.headers());
+
+        // Stage 0: No Caching (Response)
+        if snap.should_disable_cache(&ctx.meta.host, ctx.meta.port) {
+            CompiledRuleSet::apply_response_no_caching(&mut headers);
+            replace_header_map(res.headers_mut(), &headers);
+            self.emit_rule_hit(ctx, "No Caching", false, None);
+        }
 
         let mut body_text: Option<String> = None;
         let mut collected_body = false;

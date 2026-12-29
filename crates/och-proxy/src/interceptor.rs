@@ -7,7 +7,9 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use http::header::ALT_SVC;
 use http::{Request, Response};
 use http_body_util::combinators::BoxBody;
-use och_core::{FlowId, FlowMeta, InterceptDecision, OchError, TlsMetadata};
+use och_core::{FlowId, FlowMeta, HeaderPair, InterceptDecision, OchError, TlsMetadata};
+
+use crate::body::BodySideTap;
 
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 pub type ProxyRequest = Request<ProxyBody>;
@@ -51,6 +53,7 @@ pub enum RuleVerdict {
         preserve_host: bool,
         preserve_header_case: bool,
     },
+    CloseConnection,
     Abort,
 }
 
@@ -72,6 +75,40 @@ pub trait TrafficInterceptor: Send + Sync {
         _port: u16,
     ) -> Option<Arc<och_rules::CompiledThrottleHandle>> {
         None
+    }
+
+    /// Wait-free DNS spoofing override returning the target dial IP/hostname (if any).
+    fn resolve_dns_spoof(&self, _host: &str) -> Option<String> {
+        None
+    }
+
+    /// Resolves an optional mTLS client certificate identity matching `host:port`.
+    fn resolve_client_cert(
+        &self,
+        _host: &str,
+        _port: u16,
+    ) -> Option<Arc<och_tls::ClientCertIdentity>> {
+        None
+    }
+
+    /// Returns an optional non-blocking background Mirror tap for a proxied response.
+    fn resolve_mirror_tap(
+        &self,
+        _ctx: &FlowContext,
+        _req_headers: &[HeaderPair],
+        _res_headers: &[HeaderPair],
+    ) -> Option<Box<dyn BodySideTap>> {
+        None
+    }
+
+    /// Mirrors an already-buffered synthetic response body if Mirror matches.
+    fn maybe_mirror_bytes(
+        &self,
+        _ctx: &FlowContext,
+        _req_headers: &[HeaderPair],
+        _res_headers: &[HeaderPair],
+        _body: &Bytes,
+    ) {
     }
 
     async fn on_request(

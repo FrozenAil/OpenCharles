@@ -40,6 +40,10 @@ struct Args {
 
     #[arg(long)]
     no_control_api: bool,
+
+    /// Upstream proxy URL (e.g. http://user:pass@127.0.0.1:7897 or socks5://user:pass@127.0.0.1:1080)
+    #[arg(long)]
+    upstream_proxy: Option<String>,
 }
 
 #[tokio::main]
@@ -66,6 +70,7 @@ async fn main() {
         enable_control_api: !args.no_control_api,
         control_api_addr: args.control_api,
         write_daemon_json: !args.no_control_api,
+        upstream_proxy: args.upstream_proxy,
         ..HostConfig::default()
     };
 

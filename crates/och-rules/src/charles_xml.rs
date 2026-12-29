@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::matcher::{HeaderCondition, RuleMatcher};
 use crate::model::{
-    BreakpointRule, MapLocalRule, MapRemoteRule, RewriteAction, RewriteActionKind, RewritePhase,
-    RewriteRule, RuleSetConfig, TextMatch,
+    AllowListRule, BlockAction, BlockListRule, BreakpointRule, ClientCertRule, DnsSpoofRule,
+    MapLocalRule, MapRemoteRule, MirrorRule, ReverseProxyRule, RewriteAction, RewriteActionKind,
+    RewritePhase, RewriteRule, RuleSetConfig, TextMatch,
 };
 use crate::ssl::LocationPattern;
 use crate::throttle::{ThrottlePreset, ThrottleProfile};
@@ -25,11 +26,27 @@ pub struct CharlesImportReport {
     pub breakpoints_imported: usize,
     #[serde(default)]
     pub throttle_hosts_imported: usize,
+    #[serde(default)]
+    pub block_list_imported: usize,
+    #[serde(default)]
+    pub allow_list_imported: usize,
+    #[serde(default)]
+    pub dns_spoofing_imported: usize,
+    #[serde(default)]
+    pub no_caching_imported: usize,
+    #[serde(default)]
+    pub mirror_imported: usize,
+    #[serde(default)]
+    pub reverse_proxies_imported: usize,
+    #[serde(default)]
+    pub client_certs_imported: usize,
     pub warnings: Vec<String>,
 }
 
 /// Imports Charles Proxy XML configuration files (`<sslProxying>`, `<sslLocations>`,
-/// `<mapLocal>`, `<map>`/`<mapRemote>`, and `<rewrite>`).
+/// `<mapLocal>`, `<map>`/`<mapRemote>`, `<rewrite>`, `<breakpoints>`, `<throttling>`,
+/// `<blacklist>`, `<whitelist>`, `<dnsSpoofing>`, `<noCaching>`, `<mirror>`,
+/// `<reverseProxies>`, and `<clientCertificates>`).
 pub fn import_charles_xml(xml: &str) -> Result<(RuleSetConfig, CharlesImportReport), OchError> {
     let doc = Document::parse(xml)
         .map_err(|e| OchError::invalid_input(format!("invalid Charles XML: {e}")))?;
@@ -48,6 +65,13 @@ pub fn import_charles_xml(xml: &str) -> Result<(RuleSetConfig, CharlesImportRepo
             | "rewrite"
             | "breakpoints"
             | "throttling"
+            | "blacklist"
+            | "whitelist"
+            | "dnsSpoofing"
+            | "noCaching"
+            | "mirror"
+            | "reverseProxies"
+            | "clientCertificates"
     ) {
         vec![root]
     } else {
@@ -73,6 +97,27 @@ pub fn import_charles_xml(xml: &str) -> Result<(RuleSetConfig, CharlesImportRepo
             }
             "throttling" => {
                 parse_throttling_section(node, &mut cfg, &mut report);
+            }
+            "blacklist" => {
+                parse_blacklist_section(node, &mut cfg, &mut report);
+            }
+            "whitelist" => {
+                parse_whitelist_section(node, &mut cfg, &mut report);
+            }
+            "dnsSpoofing" => {
+                parse_dns_spoofing_section(node, &mut cfg, &mut report);
+            }
+            "noCaching" => {
+                parse_no_caching_section(node, &mut cfg, &mut report);
+            }
+            "mirror" => {
+                parse_mirror_section(node, &mut cfg, &mut report);
+            }
+            "reverseProxies" => {
+                parse_reverse_proxies_section(node, &mut cfg, &mut report);
+            }
+            "clientCertificates" => {
+                parse_client_certificates_section(node, &mut cfg, &mut report);
             }
             other => {
                 report.warnings.push(format!(
@@ -545,6 +590,293 @@ fn parse_throttling_section(
                 report.throttle_hosts_imported += 1;
             }
         }
+    }
+}
+
+fn collect_location_match_nodes<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+    let mut out = Vec::new();
+    for child in node.children().filter(|n| n.is_element()) {
+        match child.tag_name().name() {
+            "locationPatterns" | "locations" | "locationList" => {
+                out.extend(collect_location_match_nodes(child));
+            }
+            "locationMatch" | "location" => {
+                out.push(child);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_charles_block_action(node: Node<'_, '_>) -> BlockAction {
+    match child_text(node, "action").as_deref() {
+        Some("0") | Some("drop") | Some("close") | Some("CLOSE_CONNECTION") => {
+            BlockAction::CloseConnection
+        }
+        _ => BlockAction::RejectStatus {
+            status_code: 403,
+            message: "Blocked by OpenCharles".to_string(),
+        },
+    }
+}
+
+fn parse_blacklist_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    let tool_enabled = child_bool(node, "toolEnabled")
+        .or_else(|| child_bool(node, "enabled"))
+        .unwrap_or(true);
+    cfg.block_list_enabled = tool_enabled;
+    let action = parse_charles_block_action(node);
+    let mut seq = 1usize;
+    if let Some(locs) = child_elem(node, "locations") {
+        for loc_node in collect_location_match_nodes(locs) {
+            let enabled = child_bool(loc_node, "enabled").unwrap_or(true);
+            let matcher = parse_source_matcher(loc_node);
+            let name = matcher
+                .host
+                .clone()
+                .unwrap_or_else(|| format!("blacklist-{seq}"));
+            cfg.block_list.push(BlockListRule {
+                id: format!("charles-bl-{seq}"),
+                name,
+                enabled,
+                matcher,
+                action: action.clone(),
+            });
+            report.block_list_imported += 1;
+            seq += 1;
+        }
+    }
+}
+
+fn parse_whitelist_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    let tool_enabled = child_bool(node, "toolEnabled")
+        .or_else(|| child_bool(node, "enabled"))
+        .unwrap_or(true);
+    if tool_enabled {
+        cfg.allow_list_enabled = true;
+    }
+    cfg.allow_list_action = parse_charles_block_action(node);
+    let mut seq = 1usize;
+    if let Some(locs) = child_elem(node, "locations") {
+        for loc_node in collect_location_match_nodes(locs) {
+            let enabled = child_bool(loc_node, "enabled").unwrap_or(true);
+            let matcher = parse_source_matcher(loc_node);
+            let name = matcher
+                .host
+                .clone()
+                .unwrap_or_else(|| format!("whitelist-{seq}"));
+            cfg.allow_list.push(AllowListRule {
+                id: format!("charles-wl-{seq}"),
+                name,
+                enabled,
+                matcher,
+            });
+            report.allow_list_imported += 1;
+            seq += 1;
+        }
+    }
+}
+
+fn parse_dns_spoofing_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "toolEnabled").or_else(|| child_bool(node, "enabled")) {
+        cfg.dns_spoofing.enabled = enabled;
+    }
+    let mut seq = 1usize;
+    for container_name in ["spoofs", "dnsSpoofs", "hosts"] {
+        let Some(container) = child_elem(node, container_name) else {
+            continue;
+        };
+        for item in container.children().filter(|n| n.is_element()) {
+            let host = child_text(item, "host")
+                .or_else(|| child_text(item, "domainName"));
+            let address = child_text(item, "address")
+                .or_else(|| child_text(item, "ip"));
+            let (Some(host), Some(address)) = (host, address) else {
+                report.warnings.push(format!(
+                    "skipped incomplete <{}> DNS spoof entry at offset {}",
+                    item.tag_name().name(),
+                    item.range().start
+                ));
+                continue;
+            };
+            let enabled = child_bool(item, "enabled").unwrap_or(true);
+            cfg.dns_spoofing.rules.push(DnsSpoofRule {
+                id: format!("charles-dns-{seq}"),
+                enabled,
+                host,
+                address,
+            });
+            report.dns_spoofing_imported += 1;
+            seq += 1;
+        }
+    }
+}
+
+fn parse_no_caching_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "toolEnabled").or_else(|| child_bool(node, "enabled")) {
+        cfg.no_caching.enabled = enabled;
+    }
+    if let Some(use_sel) = child_bool(node, "useSelectedLocations") {
+        cfg.no_caching.only_selected_hosts = use_sel;
+    }
+    if let Some(locs) = child_elem(node, "locations") {
+        for loc_node in collect_location_match_nodes(locs) {
+            if let Some(loc) = parse_location_node(loc_node) {
+                cfg.no_caching.selected_hosts.push(loc);
+                report.no_caching_imported += 1;
+            }
+        }
+    }
+}
+
+fn parse_mirror_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "toolEnabled").or_else(|| child_bool(node, "enabled")) {
+        cfg.mirror.enabled = enabled;
+    }
+    if let Some(save_path) = child_text(node, "savePath") {
+        cfg.mirror.output_dir = Some(PathBuf::from(save_path));
+    }
+    if let Some(use_sel) = child_bool(node, "useSelectedLocations") {
+        cfg.mirror.only_selected_locations = use_sel;
+    }
+    let mut seq = 1usize;
+    if let Some(locs) = child_elem(node, "locations") {
+        for loc_node in collect_location_match_nodes(locs) {
+            let enabled = child_bool(loc_node, "enabled").unwrap_or(true);
+            let matcher = parse_source_matcher(loc_node);
+            let name = matcher
+                .host
+                .clone()
+                .unwrap_or_else(|| format!("mirror-{seq}"));
+            cfg.mirror.rules.push(MirrorRule {
+                id: format!("charles-mirror-{seq}"),
+                name,
+                enabled,
+                matcher,
+            });
+            report.mirror_imported += 1;
+            seq += 1;
+        }
+    }
+}
+
+fn parse_reverse_proxies_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "enabled").or_else(|| child_bool(node, "toolEnabled")) {
+        cfg.reverse_proxies_enabled = enabled;
+    }
+    let mut seq = 1usize;
+    let container = child_elem(node, "reverseProxies").unwrap_or(node);
+    for item in container.children().filter(|n| n.is_element()) {
+        if item.tag_name().name() != "reverseProxy" {
+            continue;
+        }
+        let Some(local_port) = child_u16(item, "localPort") else {
+            continue;
+        };
+        let Some(remote_host) = child_text(item, "remoteHost") else {
+            continue;
+        };
+        let remote_scheme = child_text(item, "remoteProtocol")
+            .or_else(|| child_text(item, "remoteScheme"))
+            .unwrap_or_else(|| {
+                if child_bool(item, "remoteHttps").unwrap_or(false) {
+                    "https".to_string()
+                } else {
+                    "http".to_string()
+                }
+            })
+            .to_ascii_lowercase();
+        let remote_port = child_u16(item, "remotePort")
+            .unwrap_or(if remote_scheme == "https" { 443 } else { 80 });
+        let preserve_host = child_bool(item, "preserveHostHeader").unwrap_or(false);
+        let enabled = child_bool(item, "enabled").unwrap_or(true);
+        cfg.reverse_proxies.push(ReverseProxyRule {
+            id: format!("charles-rp-{seq}"),
+            name: format!("{local_port}->{remote_host}:{remote_port}"),
+            enabled,
+            local_port,
+            remote_scheme,
+            remote_host,
+            remote_port,
+            preserve_host,
+        });
+        report.reverse_proxies_imported += 1;
+        seq += 1;
+    }
+}
+
+fn parse_client_certificates_section(
+    node: Node<'_, '_>,
+    cfg: &mut RuleSetConfig,
+    report: &mut CharlesImportReport,
+) {
+    if let Some(enabled) = child_bool(node, "toolEnabled").or_else(|| child_bool(node, "enabled")) {
+        cfg.client_certificates_enabled = enabled;
+    }
+    let mut seq = 1usize;
+    let container = child_elem(node, "certificates").unwrap_or(node);
+    for item in container.children().filter(|n| n.is_element()) {
+        if item.tag_name().name() != "clientCertificate" {
+            continue;
+        }
+        let loc_node = child_elem(item, "location").unwrap_or(item);
+        let Some(host) = child_text(loc_node, "host") else {
+            continue;
+        };
+        let port = child_u16(loc_node, "port");
+        let cert_path_raw = child_text(item, "file")
+            .or_else(|| child_text(item, "certFile"))
+            .or_else(|| child_text(item, "certificate"));
+        let Some(cert_path_str) = cert_path_raw else {
+            continue;
+        };
+        let lower = cert_path_str.to_ascii_lowercase();
+        if lower.ends_with(".p12") || lower.ends_with(".pfx") {
+            report.warnings.push(format!(
+                "client certificate '{cert_path_str}' for '{host}' uses PKCS#12 (.p12/.pfx); convert to PEM with: openssl pkcs12 -in '{cert_path_str}' -clcerts -nokeys -out client-cert.pem && openssl pkcs12 -in '{cert_path_str}' -nocerts -nodes -out client-key.pem"
+            ));
+            continue;
+        }
+        let key_path = child_text(item, "keyFile").map(PathBuf::from);
+        let enabled = child_bool(item, "enabled").unwrap_or(true);
+        cfg.client_certificates.push(ClientCertRule {
+            id: format!("charles-mtls-{seq}"),
+            name: host.clone(),
+            enabled,
+            host,
+            port,
+            cert_path: Some(PathBuf::from(cert_path_str)),
+            key_path,
+            cert_pem: None,
+            key_pem: None,
+        });
+        report.client_certs_imported += 1;
+        seq += 1;
     }
 }
 

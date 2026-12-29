@@ -15,8 +15,9 @@ use parking_lot::Mutex;
 use crate::charles_xml::{CharlesImportReport, import_charles_xml};
 use crate::matcher::{CompiledMatcher, RequestMatchInput, normalize_host};
 use crate::model::{
-    BreakpointRule, BreakpointTimeoutAction, MapLocalRule, MapRemoteRule, RewriteActionKind,
-    RewritePhase, RewriteRule, RuleEntry, RuleSetConfig, RuleToolKind, ScriptRule, TextMatch,
+    BlockAction, BlockListRule, BreakpointRule, BreakpointTimeoutAction, ClientCertRule,
+    DEFAULT_MIRROR_MAX_FILE_BYTES, MapLocalRule, MapRemoteRule, RewriteActionKind, RewritePhase,
+    RewriteRule, RuleEntry, RuleSetConfig, RuleToolKind, ScriptRule, TextMatch,
 };
 use crate::regex_router::CompiledRegex;
 use crate::ssl::{CompiledLocation, PinnedHostInfo, PinningTracker, SslDecision, SslProxyingConfig};
@@ -24,6 +25,21 @@ use crate::throttle::CompiledThrottleHandle;
 use serde::{Deserialize, Serialize};
 
 static COMPILED_RULESET_REV: AtomicU64 = AtomicU64::new(1);
+
+const MAX_MIRROR_FILE_BYTES_CAP: u64 = 256 * 1024 * 1024;
+
+/// Deterministic access control decision enforcing `Block List > Allow List > Normal Pipeline`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessControlDecision {
+    Allow,
+    BlockedByBlockList {
+        rule_id: String,
+        action: BlockAction,
+    },
+    BlockedByAllowList {
+        action: BlockAction,
+    },
+}
 
 /// Diagnostic outcome of evaluating a sample HTTP request against the active ruleset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +52,18 @@ pub struct RuleTestResult {
     pub rewrite_applied: bool,
     pub resulting_url: String,
     pub resulting_headers: Vec<HeaderPair>,
+    #[serde(default)]
+    pub blocked_by_rule_id: Option<String>,
+    #[serde(default)]
+    pub allow_list_blocked: bool,
+    #[serde(default)]
+    pub no_caching_applied: bool,
+    #[serde(default)]
+    pub dns_spoofed_target: Option<String>,
+    #[serde(default)]
+    pub mirror_matched: bool,
+    #[serde(default)]
+    pub client_cert_rule_id: Option<String>,
 }
 
 /// Resolved Map Local synthetic response ready to send to the client.
@@ -167,6 +195,29 @@ struct CompiledScript {
     matcher: CompiledMatcher,
 }
 
+struct CompiledBlockRule {
+    raw: BlockListRule,
+    matcher: CompiledMatcher,
+}
+
+struct CompiledAllowRule {
+    matcher: CompiledMatcher,
+}
+
+struct CompiledDnsSpoof {
+    matcher: GlobMatcher,
+    address: String,
+}
+
+struct CompiledMirrorRule {
+    matcher: CompiledMatcher,
+}
+
+struct CompiledClientCert {
+    raw: ClientCertRule,
+    location: CompiledLocation,
+}
+
 /// Resolved breakpoint hit policy including effective timeout and fallback action.
 #[derive(Debug, Clone)]
 pub struct MatchedBreakpoint {
@@ -193,6 +244,18 @@ pub struct CompiledRuleSet {
     throttle_default: Option<Arc<CompiledThrottleHandle>>,
     throttle_rules: Vec<CompiledThrottleRule>,
     scripts: Vec<CompiledScript>,
+    block_list: Vec<CompiledBlockRule>,
+    allow_list_action: BlockAction,
+    allow_list: Vec<CompiledAllowRule>,
+    no_caching_enabled: bool,
+    no_caching_only_selected: bool,
+    no_caching_hosts: Vec<CompiledLocation>,
+    dns_spoof: Vec<CompiledDnsSpoof>,
+    mirror_output_dir: Option<PathBuf>,
+    mirror_only_selected: bool,
+    mirror_max_file_bytes: u64,
+    mirror_rules: Vec<CompiledMirrorRule>,
+    client_certs: Vec<CompiledClientCert>,
     pub has_any_request_rules: bool,
     pub has_any_response_rules: bool,
     pub has_request_body_rewrites: bool,
@@ -204,6 +267,11 @@ pub struct CompiledRuleSet {
     pub has_request_script_bodies: bool,
     pub has_response_script_bodies: bool,
     pub has_throttle: bool,
+    pub has_access_control: bool,
+    pub has_no_caching: bool,
+    pub has_dns_spoofing: bool,
+    pub has_mirror: bool,
+    pub has_client_certs: bool,
     pub active_rule_count: usize,
 }
 
@@ -475,13 +543,146 @@ impl CompiledRuleSet {
             }
         }
 
-        let has_any_request_rules = !map_local.is_empty()
+        let mut block_list = Vec::new();
+        if cfg.block_list_enabled {
+            for rule in &cfg.block_list {
+                if !rule.enabled {
+                    continue;
+                }
+                block_list.push(CompiledBlockRule {
+                    matcher: CompiledMatcher::compile(&rule.matcher)?,
+                    raw: rule.clone(),
+                });
+            }
+        }
+
+        let mut allow_list = Vec::new();
+        if cfg.allow_list_enabled {
+            for rule in &cfg.allow_list {
+                if !rule.enabled {
+                    continue;
+                }
+                allow_list.push(CompiledAllowRule {
+                    matcher: CompiledMatcher::compile(&rule.matcher)?,
+                });
+            }
+        }
+
+        let mut no_caching_hosts = Vec::new();
+        if cfg.no_caching.enabled {
+            for loc in &cfg.no_caching.selected_hosts {
+                no_caching_hosts.push(CompiledLocation::compile(loc)?);
+            }
+        }
+        let has_no_caching = cfg.no_caching.enabled
+            && (!cfg.no_caching.only_selected_hosts || !no_caching_hosts.is_empty());
+
+        let mut dns_spoof = Vec::new();
+        if cfg.dns_spoofing.enabled {
+            for rule in &cfg.dns_spoofing.rules {
+                if !rule.enabled {
+                    continue;
+                }
+                let addr_clean = validate_dns_spoof_address(&rule.address)?;
+                let host_norm = normalize_host(&rule.host);
+                if host_norm.is_empty() {
+                    return Err(OchError::config("DNS spoofing host pattern cannot be empty"));
+                }
+                let glob = GlobBuilder::new(&host_norm)
+                    .case_insensitive(true)
+                    .build()
+                    .map_err(|e| {
+                        OchError::config(format!("invalid DNS spoofing host glob '{}': {e}", rule.host))
+                    })?;
+                dns_spoof.push(CompiledDnsSpoof {
+                    matcher: glob.compile_matcher(),
+                    address: addr_clean,
+                });
+            }
+        }
+
+        let mut mirror_rules = Vec::new();
+        let mirror_output_dir = cfg
+            .mirror
+            .output_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty());
+        if cfg.mirror.enabled && mirror_output_dir.is_some() {
+            for rule in &cfg.mirror.rules {
+                if !rule.enabled {
+                    continue;
+                }
+                mirror_rules.push(CompiledMirrorRule {
+                    matcher: CompiledMatcher::compile(&rule.matcher)?,
+                });
+            }
+        }
+        let mirror_max_file_bytes = if cfg.mirror.max_file_bytes == 0 {
+            DEFAULT_MIRROR_MAX_FILE_BYTES
+        } else {
+            cfg.mirror.max_file_bytes.min(MAX_MIRROR_FILE_BYTES_CAP)
+        };
+        let has_mirror = cfg.mirror.enabled
+            && mirror_output_dir.is_some()
+            && (!cfg.mirror.only_selected_locations || !mirror_rules.is_empty());
+
+        if cfg.reverse_proxies_enabled {
+            for rp in &cfg.reverse_proxies {
+                if !rp.enabled {
+                    continue;
+                }
+                let scheme = rp.remote_scheme.trim().to_ascii_lowercase();
+                if scheme != "http" && scheme != "https" {
+                    return Err(OchError::config(format!(
+                        "reverse proxy '{}' has unsupported remote_scheme '{}' (expected http or https)",
+                        rp.id, rp.remote_scheme
+                    )));
+                }
+                if rp.remote_host.trim().is_empty() {
+                    return Err(OchError::config(format!(
+                        "reverse proxy '{}' remote_host cannot be empty",
+                        rp.id
+                    )));
+                }
+            }
+        }
+
+        let mut client_certs = Vec::new();
+        if cfg.client_certificates_enabled {
+            for cc in &cfg.client_certificates {
+                if !cc.enabled {
+                    continue;
+                }
+                validate_client_cert_rule(cc)?;
+                let location = CompiledLocation::compile(&crate::ssl::LocationPattern::new(
+                    cc.host.clone(),
+                    cc.port,
+                ))?;
+                client_certs.push(CompiledClientCert {
+                    raw: cc.clone(),
+                    location,
+                });
+            }
+        }
+
+        let has_access_control = !block_list.is_empty() || !allow_list.is_empty();
+        let has_dns_spoofing = !dns_spoof.is_empty();
+        let has_client_certs = !client_certs.is_empty();
+
+        let has_any_request_rules = has_access_control
+            || has_no_caching
+            || !map_local.is_empty()
             || !map_remote.is_empty()
             || has_req_rewrite
             || has_request_breakpoints
             || has_request_scripts;
         let has_any_response_rules =
-            has_res_rewrite || has_response_breakpoints || has_response_scripts;
+            has_no_caching || has_res_rewrite || has_response_breakpoints || has_response_scripts;
+        let active_rp_count = if cfg.reverse_proxies_enabled {
+            cfg.reverse_proxies.iter().filter(|r| r.enabled).count()
+        } else {
+            0
+        };
         let active_rule_count = ssl_include.len()
             + ssl_exclude.len()
             + map_local.len()
@@ -490,7 +691,14 @@ impl CompiledRuleSet {
             + breakpoints.len()
             + throttle_rules.len()
             + usize::from(throttle_default.is_some())
-            + scripts.len();
+            + scripts.len()
+            + block_list.len()
+            + allow_list.len()
+            + usize::from(has_no_caching)
+            + dns_spoof.len()
+            + usize::from(has_mirror)
+            + active_rp_count
+            + client_certs.len();
 
         Ok(Self {
             revision: COMPILED_RULESET_REV.fetch_add(1, Ordering::Relaxed),
@@ -508,6 +716,18 @@ impl CompiledRuleSet {
             throttle_default,
             throttle_rules,
             scripts,
+            block_list,
+            allow_list_action: cfg.allow_list_action.clone(),
+            allow_list,
+            no_caching_enabled: cfg.no_caching.enabled,
+            no_caching_only_selected: cfg.no_caching.only_selected_hosts,
+            no_caching_hosts,
+            dns_spoof,
+            mirror_output_dir: has_mirror.then_some(mirror_output_dir).flatten(),
+            mirror_only_selected: cfg.mirror.only_selected_locations,
+            mirror_max_file_bytes,
+            mirror_rules,
+            client_certs,
             has_any_request_rules,
             has_any_response_rules,
             has_request_body_rewrites,
@@ -519,8 +739,166 @@ impl CompiledRuleSet {
             has_request_script_bodies,
             has_response_script_bodies,
             has_throttle,
+            has_access_control,
+            has_no_caching,
+            has_dns_spoofing,
+            has_mirror,
+            has_client_certs,
             active_rule_count,
         })
+    }
+
+    /// Evaluates Block List & Allow List with strict priority:
+    /// `Block List > Allow List (when enabled & non-empty) > Normal Pipeline`.
+    #[inline]
+    pub fn evaluate_access_control(&self, input: &RequestMatchInput<'_>) -> AccessControlDecision {
+        if !self.has_access_control {
+            return AccessControlDecision::Allow;
+        }
+        for rule in &self.block_list {
+            if rule.matcher.matches(input) {
+                return AccessControlDecision::BlockedByBlockList {
+                    rule_id: rule.raw.id.clone(),
+                    action: rule.raw.action.clone(),
+                };
+            }
+        }
+        if !self.allow_list.is_empty() {
+            if self.allow_list.iter().any(|r| r.matcher.matches(input)) {
+                return AccessControlDecision::Allow;
+            }
+            return AccessControlDecision::BlockedByAllowList {
+                action: self.allow_list_action.clone(),
+            };
+        }
+        AccessControlDecision::Allow
+    }
+
+    /// Evaluates tunnel-level access control at `CONNECT` time.
+    ///
+    /// When `will_mitm` is `true` and the matched action is `RejectStatus`, returns `Allow`
+    /// so MITM decrypts and `on_request` returns the exact HTTP status code and message.
+    #[inline]
+    pub fn evaluate_connect_access_control(
+        &self,
+        host: &str,
+        port: u16,
+        will_mitm: bool,
+    ) -> AccessControlDecision {
+        if !self.has_access_control {
+            return AccessControlDecision::Allow;
+        }
+        for rule in &self.block_list {
+            if rule.matcher.is_host_port_only()
+                && rule.matcher.matches_connect_host_port("https", host, port)
+            {
+                if !will_mitm || matches!(rule.raw.action, BlockAction::CloseConnection) {
+                    return AccessControlDecision::BlockedByBlockList {
+                        rule_id: rule.raw.id.clone(),
+                        action: rule.raw.action.clone(),
+                    };
+                }
+                // Let MITM run so HTTP layer responds with RejectStatus { status_code, message }.
+                return AccessControlDecision::Allow;
+            }
+        }
+        if !self.allow_list.is_empty()
+            && !self
+                .allow_list
+                .iter()
+                .any(|r| r.matcher.matches_connect_host_port("https", host, port))
+            && (!will_mitm || matches!(self.allow_list_action, BlockAction::CloseConnection))
+        {
+            return AccessControlDecision::BlockedByAllowList {
+                action: self.allow_list_action.clone(),
+            };
+        }
+        AccessControlDecision::Allow
+    }
+
+    /// Returns `true` when No Caching applies to `host:port`.
+    #[inline]
+    pub fn should_disable_cache(&self, host: &str, port: u16) -> bool {
+        if !self.has_no_caching || !self.no_caching_enabled {
+            return false;
+        }
+        if !self.no_caching_only_selected {
+            return true;
+        }
+        let host_norm = normalize_host(host);
+        self.no_caching_hosts
+            .iter()
+            .any(|loc| loc.matches(&host_norm, port))
+    }
+
+    /// Mutates request headers to disable upstream HTTP caching.
+    pub fn apply_request_no_caching(headers: &mut Vec<HeaderPair>) {
+        headers.retain(|h| {
+            !matches!(
+                h.name.to_ascii_lowercase().as_str(),
+                "if-modified-since" | "if-none-match" | "pragma" | "cache-control"
+            )
+        });
+        headers.push(HeaderPair::new("Pragma", "no-cache"));
+        headers.push(HeaderPair::new("Cache-Control", "no-cache"));
+    }
+
+    /// Mutates response headers to disable client HTTP caching.
+    pub fn apply_response_no_caching(headers: &mut Vec<HeaderPair>) {
+        headers.retain(|h| {
+            !matches!(
+                h.name.to_ascii_lowercase().as_str(),
+                "etag" | "last-modified" | "expires" | "pragma" | "cache-control"
+            )
+        });
+        headers.push(HeaderPair::new(
+            "Cache-Control",
+            "no-cache, no-store, must-revalidate",
+        ));
+        headers.push(HeaderPair::new("Pragma", "no-cache"));
+    }
+
+    /// Resolves a DNS Spoofing override address for `host`, if any rule matches.
+    #[inline]
+    pub fn resolve_dns_spoof(&self, host: &str) -> Option<String> {
+        if !self.has_dns_spoofing {
+            return None;
+        }
+        let host_norm = normalize_host(host);
+        for rule in &self.dns_spoof {
+            if rule.matcher.is_match(&host_norm) {
+                return Some(rule.address.clone());
+            }
+        }
+        None
+    }
+
+    /// Returns `(output_dir, max_file_bytes)` if Mirror matches the given flow.
+    #[inline]
+    pub fn resolve_mirror_target(&self, input: &RequestMatchInput<'_>) -> Option<(PathBuf, u64)> {
+        if !self.has_mirror {
+            return None;
+        }
+        let out_dir = self.mirror_output_dir.as_ref()?;
+        if !self.mirror_only_selected || self.mirror_rules.iter().any(|r| r.matcher.matches(input)) {
+            return Some((out_dir.clone(), self.mirror_max_file_bytes));
+        }
+        None
+    }
+
+    /// Resolves the first enabled mTLS client certificate rule matching `host:port`.
+    #[inline]
+    pub fn resolve_client_cert_rule(&self, host: &str, port: u16) -> Option<ClientCertRule> {
+        if !self.has_client_certs {
+            return None;
+        }
+        let host_norm = normalize_host(host);
+        for rule in &self.client_certs {
+            if rule.location.matches(&host_norm, port) {
+                return Some(rule.raw.clone());
+            }
+        }
+        None
     }
 
     /// Wait-free throttle lookup returning `None` immediately when disabled or host is unmatched.
@@ -965,6 +1343,7 @@ pub struct RuleEngine {
     config: Mutex<RuleSetConfig>,
     compiled: ArcSwap<CompiledRuleSet>,
     pinning: Arc<PinningTracker>,
+    revision_tx: tokio::sync::watch::Sender<u64>,
 }
 
 impl Default for RuleEngine {
@@ -976,20 +1355,35 @@ impl Default for RuleEngine {
 impl RuleEngine {
     pub fn new(config: RuleSetConfig) -> Result<Self, OchError> {
         let compiled = CompiledRuleSet::compile(&config)?;
+        let (revision_tx, _rx) = tokio::sync::watch::channel(compiled.revision);
         Ok(Self {
             config: Mutex::new(config),
             compiled: ArcSwap::from_pointee(compiled),
             pinning: Arc::new(PinningTracker::default()),
+            revision_tx,
         })
     }
 
     pub fn with_pinning_threshold(config: RuleSetConfig, threshold: u32) -> Result<Self, OchError> {
         let compiled = CompiledRuleSet::compile(&config)?;
+        let (revision_tx, _rx) = tokio::sync::watch::channel(compiled.revision);
         Ok(Self {
             config: Mutex::new(config),
             compiled: ArcSwap::from_pointee(compiled),
             pinning: Arc::new(PinningTracker::new(threshold)),
+            revision_tx,
         })
+    }
+
+    pub fn subscribe_revisions(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.revision_tx.subscribe()
+    }
+
+    fn commit_compiled(&self, cfg: RuleSetConfig, compiled: CompiledRuleSet) {
+        let rev = compiled.revision;
+        *self.config.lock() = cfg;
+        self.compiled.store(Arc::new(compiled));
+        let _ = self.revision_tx.send(rev);
     }
 
     pub fn load_json(path: &Path) -> Result<Self, OchError> {
@@ -1035,8 +1429,7 @@ impl RuleEngine {
     pub fn replace_config(&self, new_cfg: RuleSetConfig) -> Result<(), OchError> {
         let prev = self.compiled.load();
         let compiled = CompiledRuleSet::compile_reusing_buckets(&new_cfg, Some(&prev))?;
-        *self.config.lock() = new_cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(new_cfg, compiled);
         Ok(())
     }
 
@@ -1137,11 +1530,96 @@ impl RuleEngine {
                 }
                 id
             }
+            RuleEntry::BlockList(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.block_list_enabled = true;
+                }
+                if let Some(pos) = cfg.block_list.iter().position(|r| r.id == id) {
+                    cfg.block_list[pos] = rule;
+                } else {
+                    cfg.block_list.push(rule);
+                }
+                id
+            }
+            RuleEntry::AllowList(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.allow_list_enabled = true;
+                }
+                if let Some(pos) = cfg.allow_list.iter().position(|r| r.id == id) {
+                    cfg.allow_list[pos] = rule;
+                } else {
+                    cfg.allow_list.push(rule);
+                }
+                id
+            }
+            RuleEntry::AllowListSettings { enabled, action } => {
+                cfg.allow_list_enabled = enabled;
+                cfg.allow_list_action = action;
+                "__allow_list_settings__".to_string()
+            }
+            RuleEntry::NoCachingSettings(nc_cfg) => {
+                cfg.no_caching = nc_cfg;
+                "__no_caching_settings__".to_string()
+            }
+            RuleEntry::DnsSpoof(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.dns_spoofing.enabled = true;
+                }
+                if let Some(pos) = cfg.dns_spoofing.rules.iter().position(|r| r.id == id) {
+                    cfg.dns_spoofing.rules[pos] = rule;
+                } else {
+                    cfg.dns_spoofing.rules.push(rule);
+                }
+                id
+            }
+            RuleEntry::DnsSpoofingSettings(dns_cfg) => {
+                cfg.dns_spoofing = dns_cfg;
+                "__dns_spoofing_settings__".to_string()
+            }
+            RuleEntry::Mirror(rule) => {
+                let id = rule.id.clone();
+                if let Some(pos) = cfg.mirror.rules.iter().position(|r| r.id == id) {
+                    cfg.mirror.rules[pos] = rule;
+                } else {
+                    cfg.mirror.rules.push(rule);
+                }
+                id
+            }
+            RuleEntry::MirrorSettings(mirror_cfg) => {
+                cfg.mirror = mirror_cfg;
+                "__mirror_settings__".to_string()
+            }
+            RuleEntry::ReverseProxy(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.reverse_proxies_enabled = true;
+                }
+                if let Some(pos) = cfg.reverse_proxies.iter().position(|r| r.id == id) {
+                    cfg.reverse_proxies[pos] = rule;
+                } else {
+                    cfg.reverse_proxies.push(rule);
+                }
+                id
+            }
+            RuleEntry::ClientCert(rule) => {
+                let id = rule.id.clone();
+                if rule.enabled {
+                    cfg.client_certificates_enabled = true;
+                }
+                if let Some(pos) = cfg.client_certificates.iter().position(|r| r.id == id) {
+                    cfg.client_certificates[pos] = rule;
+                } else {
+                    cfg.client_certificates.push(rule);
+                }
+                id
+            }
         };
         let prev = self.compiled.load();
         let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(id)
     }
 
@@ -1201,11 +1679,34 @@ impl RuleEngine {
         cfg.scripts.retain(|r| r.id != rule_id);
         removed |= cfg.scripts.len() != sc_before;
 
+        let bl_before = cfg.block_list.len();
+        cfg.block_list.retain(|r| r.id != rule_id);
+        removed |= cfg.block_list.len() != bl_before;
+
+        let al_before = cfg.allow_list.len();
+        cfg.allow_list.retain(|r| r.id != rule_id);
+        removed |= cfg.allow_list.len() != al_before;
+
+        let dns_before = cfg.dns_spoofing.rules.len();
+        cfg.dns_spoofing.rules.retain(|r| r.id != rule_id);
+        removed |= cfg.dns_spoofing.rules.len() != dns_before;
+
+        let mirror_before = cfg.mirror.rules.len();
+        cfg.mirror.rules.retain(|r| r.id != rule_id);
+        removed |= cfg.mirror.rules.len() != mirror_before;
+
+        let rp_before = cfg.reverse_proxies.len();
+        cfg.reverse_proxies.retain(|r| r.id != rule_id);
+        removed |= cfg.reverse_proxies.len() != rp_before;
+
+        let cc_before = cfg.client_certificates.len();
+        cfg.client_certificates.retain(|r| r.id != rule_id);
+        removed |= cfg.client_certificates.len() != cc_before;
+
         if removed {
             let prev = self.compiled.load();
             let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
-            *self.config.lock() = cfg;
-            self.compiled.store(Arc::new(compiled));
+            self.commit_compiled(cfg, compiled);
         }
         Ok(removed)
     }
@@ -1252,10 +1753,46 @@ impl RuleEngine {
             .selected_hosts
             .extend(imported.throttle.selected_hosts);
         cfg.throttle.rules.extend(imported.throttle.rules);
+        if !imported.block_list.is_empty() {
+            cfg.block_list_enabled |= imported.block_list_enabled;
+            cfg.block_list.extend(imported.block_list);
+        }
+        if !imported.allow_list.is_empty() {
+            cfg.allow_list_enabled |= imported.allow_list_enabled;
+            cfg.allow_list_action = imported.allow_list_action;
+            cfg.allow_list.extend(imported.allow_list);
+        }
+        if imported.no_caching.enabled {
+            cfg.no_caching.enabled = true;
+            cfg.no_caching.only_selected_hosts |= imported.no_caching.only_selected_hosts;
+            cfg.no_caching
+                .selected_hosts
+                .extend(imported.no_caching.selected_hosts);
+        }
+        if !imported.dns_spoofing.rules.is_empty() {
+            cfg.dns_spoofing.enabled |= imported.dns_spoofing.enabled;
+            cfg.dns_spoofing.rules.extend(imported.dns_spoofing.rules);
+        }
+        if imported.mirror.enabled || imported.mirror.output_dir.is_some() {
+            cfg.mirror.enabled |= imported.mirror.enabled;
+            if imported.mirror.output_dir.is_some() {
+                cfg.mirror.output_dir = imported.mirror.output_dir;
+            }
+            cfg.mirror.only_selected_locations |= imported.mirror.only_selected_locations;
+            cfg.mirror.rules.extend(imported.mirror.rules);
+        }
+        if !imported.reverse_proxies.is_empty() {
+            cfg.reverse_proxies_enabled |= imported.reverse_proxies_enabled;
+            cfg.reverse_proxies.extend(imported.reverse_proxies);
+        }
+        if !imported.client_certificates.is_empty() {
+            cfg.client_certificates_enabled |= imported.client_certificates_enabled;
+            cfg.client_certificates
+                .extend(imported.client_certificates);
+        }
         let prev = self.compiled.load();
         let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(report)
     }
 
@@ -1272,11 +1809,17 @@ impl RuleEngine {
             RuleToolKind::Breakpoints => cfg.breakpoints_enabled = enabled,
             RuleToolKind::Throttle => cfg.throttle.enabled = enabled,
             RuleToolKind::Scripts => cfg.scripts_enabled = enabled,
+            RuleToolKind::BlockList => cfg.block_list_enabled = enabled,
+            RuleToolKind::AllowList => cfg.allow_list_enabled = enabled,
+            RuleToolKind::NoCaching => cfg.no_caching.enabled = enabled,
+            RuleToolKind::DnsSpoofing => cfg.dns_spoofing.enabled = enabled,
+            RuleToolKind::Mirror => cfg.mirror.enabled = enabled,
+            RuleToolKind::ReverseProxies => cfg.reverse_proxies_enabled = enabled,
+            RuleToolKind::ClientCertificates => cfg.client_certificates_enabled = enabled,
         }
         let prev = self.compiled.load();
         let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(())
     }
 
@@ -1289,11 +1832,23 @@ impl RuleEngine {
             RuleToolKind::Breakpoints => reorder_by_id(&mut cfg.breakpoints, ordered_ids, |r| &r.id),
             RuleToolKind::Throttle => reorder_by_id(&mut cfg.throttle.rules, ordered_ids, |r| &r.id),
             RuleToolKind::Scripts => reorder_by_id(&mut cfg.scripts, ordered_ids, |r| &r.id),
+            RuleToolKind::BlockList => reorder_by_id(&mut cfg.block_list, ordered_ids, |r| &r.id),
+            RuleToolKind::AllowList => reorder_by_id(&mut cfg.allow_list, ordered_ids, |r| &r.id),
+            RuleToolKind::DnsSpoofing => {
+                reorder_by_id(&mut cfg.dns_spoofing.rules, ordered_ids, |r| &r.id)
+            }
+            RuleToolKind::Mirror => reorder_by_id(&mut cfg.mirror.rules, ordered_ids, |r| &r.id),
+            RuleToolKind::ReverseProxies => {
+                reorder_by_id(&mut cfg.reverse_proxies, ordered_ids, |r| &r.id)
+            }
+            RuleToolKind::ClientCertificates => {
+                reorder_by_id(&mut cfg.client_certificates, ordered_ids, |r| &r.id)
+            }
+            RuleToolKind::NoCaching => {}
         }
         let prev = self.compiled.load();
         let compiled = CompiledRuleSet::compile_reusing_buckets(&cfg, Some(&prev))?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(())
     }
 
@@ -1301,8 +1856,7 @@ impl RuleEngine {
         let mut cfg = self.config.lock().clone();
         cfg.ssl_proxying = ssl.clone();
         let compiled = CompiledRuleSet::compile(&cfg)?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(ssl)
     }
 
@@ -1340,8 +1894,7 @@ impl RuleEngine {
         }
         let updated = cfg.ssl_proxying.clone();
         let compiled = CompiledRuleSet::compile(&cfg)?;
-        *self.config.lock() = cfg;
-        self.compiled.store(Arc::new(compiled));
+        self.commit_compiled(cfg, compiled);
         Ok(updated)
     }
 
@@ -1358,6 +1911,31 @@ impl RuleEngine {
 
         let mut headers = sample_headers.to_vec();
         let mut body: Option<String> = None;
+
+        let access_decision = {
+            let input = RequestMatchInput {
+                scheme: &scheme,
+                method,
+                host: &host,
+                port,
+                path: &path,
+                query: &query,
+                headers: &headers,
+                body: None,
+            };
+            snap.evaluate_access_control(&input)
+        };
+        let (blocked_by_rule_id, allow_list_blocked) = match access_decision {
+            AccessControlDecision::Allow => (None, false),
+            AccessControlDecision::BlockedByBlockList { rule_id, .. } => (Some(rule_id), false),
+            AccessControlDecision::BlockedByAllowList { .. } => (None, true),
+        };
+
+        let no_caching_applied = snap.should_disable_cache(&host, port);
+        if no_caching_applied {
+            CompiledRuleSet::apply_request_no_caching(&mut headers);
+        }
+
         let rewrite_applied = snap.apply_request_rewrites(
             &scheme,
             method,
@@ -1382,6 +1960,11 @@ impl RuleEngine {
 
         let map_local = snap.evaluate_map_local(&match_input);
         let map_remote = snap.evaluate_map_remote(&match_input);
+        let dns_spoofed_target = snap.resolve_dns_spoof(&host);
+        let mirror_matched = snap.resolve_mirror_target(&match_input).is_some();
+        let client_cert_rule_id = snap
+            .resolve_client_cert_rule(&host, port)
+            .map(|r| r.id);
 
         let resulting_url = if let Some(ref mr) = map_remote {
             let auth = format_sample_authority(&mr.host, &mr.scheme, mr.port);
@@ -1406,6 +1989,12 @@ impl RuleEngine {
             rewrite_applied,
             resulting_url,
             resulting_headers: headers,
+            blocked_by_rule_id,
+            allow_list_blocked,
+            no_caching_applied,
+            dns_spoofed_target,
+            mirror_matched,
+            client_cert_rule_id,
         })
     }
 }
@@ -1667,6 +2256,45 @@ fn remove_query_param(query: &str, name: &str) -> (String, bool) {
     pairs.retain(|(k, _)| k != name);
     let changed = pairs.len() != before;
     (format_query_pairs(&pairs), changed)
+}
+
+fn validate_dns_spoof_address(raw: &str) -> Result<String, OchError> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.contains("://") || stripped.chars().any(char::is_whitespace) {
+        return Err(OchError::config(format!(
+            "invalid DNS spoofing target address '{raw}' (expected IPv4, IPv6, or hostname without scheme)"
+        )));
+    }
+    Ok(stripped.to_string())
+}
+
+fn validate_client_cert_rule(rule: &ClientCertRule) -> Result<(), OchError> {
+    if normalize_host(&rule.host).is_empty() {
+        return Err(OchError::config(format!(
+            "client certificate rule '{}' host cannot be empty",
+            rule.id
+        )));
+    }
+    if let Some(ref cp) = rule.cert_path {
+        let lower = cp.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".p12") || lower.ends_with(".pfx") {
+            let p = cp.display();
+            return Err(OchError::config(format!(
+                "PKCS#12 (.p12/.pfx) client certificates are not supported without OpenSSL. Convert '{p}' to PEM first:\n  openssl pkcs12 -in '{p}' -clcerts -nokeys -out client-cert.pem\n  openssl pkcs12 -in '{p}' -nocerts -nodes -out client-key.pem"
+            )));
+        }
+    }
+    if rule.cert_path.is_none() && rule.cert_pem.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(OchError::config(format!(
+            "client certificate rule '{}' must specify cert_path or cert_pem",
+            rule.id
+        )));
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]

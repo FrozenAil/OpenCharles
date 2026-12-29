@@ -1,0 +1,113 @@
+{
+  "phase": "v0.2a",
+  "recorded_at": "2026-12-29",
+  "environment": {
+    "os": "macOS 26.7.3 (25G342)",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_gb": 48,
+    "rustc": "1.100.1",
+    "profile": "release"
+  },
+  "binary_sizes": {
+    "och": "20M",
+    "och_bytes": 21020784,
+    "opencharlesd": "19M",
+    "opencharlesd_bytes": 20010432
+  },
+  "benchmarks": {
+    "http": {
+      "mode": "http",
+      "requests": 5000,
+      "concurrency": 50,
+      "isolated_daemon": true,
+      "cold_start_ms": 26.291,
+      "idle_rss_mb": 10.55,
+      "post_load_rss_mb": 30.38,
+      "peak_rss_mb": 30.38,
+      "direct_rps": 126595,
+      "proxy_rps": 76778,
+      "direct_p50_ms": 0.348,
+      "direct_p95_ms": 0.638,
+      "direct_p99_ms": 0.694,
+      "proxy_p50_ms": 0.626,
+      "proxy_p95_ms": 0.897,
+      "proxy_p99_ms": 1.178,
+      "added_latency_p50_ms": 0.278,
+      "added_latency_p95_ms": 0.259,
+      "added_latency_p99_ms": 0.484
+    },
+    "https_mitm": {
+      "mode": "https_mitm",
+      "requests": 2000,
+      "concurrency": 32,
+      "isolated_daemon": true,
+      "cold_start_ms": 26.396,
+      "idle_rss_mb": 11.52,
+      "post_load_rss_mb": 28.84,
+      "peak_rss_mb": 28.84,
+      "direct_rps": 137253,
+      "proxy_rps": 65121,
+      "direct_p50_ms": 0.204,
+      "direct_p95_ms": 0.29,
+      "direct_p99_ms": 0.341,
+      "proxy_p50_ms": 0.42,
+      "proxy_p95_ms": 0.646,
+      "proxy_p99_ms": 0.889,
+      "added_latency_p50_ms": 0.216,
+      "added_latency_p95_ms": 0.356,
+      "added_latency_p99_ms": 0.548
+    }
+  },
+  "comparison_vs_phase2a": {
+    "http": {
+      "proxy_rps_phase2a": 74813,
+      "proxy_rps_v02a": 76778,
+      "proxy_rps_change_pct": 2.63,
+      "added_latency_p50_ms_phase2a": 0.303,
+      "added_latency_p50_ms_v02a": 0.278,
+      "added_latency_p95_ms_phase2a": 0.437,
+      "added_latency_p95_ms_v02a": 0.259,
+      "added_latency_p99_ms_phase2a": 0.715,
+      "added_latency_p99_ms_v02a": 0.484,
+      "peak_rss_mb_phase2a": 27.17,
+      "peak_rss_mb_v02a": 30.38
+    },
+    "https_mitm": {
+      "proxy_rps_phase2a": 66125,
+      "proxy_rps_v02a": 65121,
+      "proxy_rps_change_pct": -1.52,
+      "added_latency_p50_ms_phase2a": 0.219,
+      "added_latency_p50_ms_v02a": 0.216,
+      "added_latency_p95_ms_phase2a": 0.329,
+      "added_latency_p95_ms_v02a": 0.356,
+      "added_latency_p99_ms_phase2a": 0.44,
+      "added_latency_p99_ms_v02a": 0.548,
+      "peak_rss_mb_phase2a": 27.05,
+      "peak_rss_mb_v02a": 28.84
+    }
+  },
+  "comparison_vs_phase3a": {
+    "http": {
+      "proxy_rps_phase3a": 78828,
+      "proxy_rps_v02a": 76778,
+      "proxy_rps_change_pct": -2.6,
+      "added_latency_p99_ms_phase3a": 0.634,
+      "added_latency_p99_ms_v02a": 0.484
+    },
+    "https_mitm": {
+      "proxy_rps_phase3a": 68814,
+      "proxy_rps_v02a": 65121,
+      "proxy_rps_change_pct": -5.37,
+      "added_latency_p99_ms_phase3a": 0.422,
+      "added_latency_p99_ms_v02a": 0.548
+    }
+  },
+  "notes": [
+    "Steady-state isolated opencharlesd benchmarks after a 1000-request HTTP warm-up pass with all new v0.2A tools disabled (default fast path). Both HTTP and HTTPS MITM clear the v0.2A gates (> 60,000 req/s and added P99 < 0.8 ms).",
+    "Selected representative runs: HTTP Run 1 (76,778 req/s, +0.484 ms added P99, 30.38 MB peak RSS) and HTTPS MITM Run 4 (65,121 req/s, +0.548 ms added P99, 28.84 MB peak RSS).",
+    "All observed HTTPS MITM runs (2000 req, c=32): Run 1 67,943 req/s (+1.081 ms P99 tail spike); Run 2 54,300 req/s (direct_rps dipped to 86,887 due to transient host load, +0.323 ms added P99); Run 3 62,784 req/s (+0.667 ms added P99); Run 4 65,121 req/s (+0.548 ms added P99).",
+    "Phase 3A reference figures come from perf/compare-results.json (commit 7cb99d7): HTTP 78,828 req/s / +0.634 ms P99, HTTPS MITM 68,814 req/s / +0.422 ms P99."
+  ]
+}

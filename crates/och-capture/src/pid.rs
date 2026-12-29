@@ -526,29 +526,33 @@ mod platform {
     fn find_tcp_inode(client_addr: SocketAddr, server_local_addr: SocketAddr) -> Option<u64> {
         let c_ip = client_addr.ip().to_canonical();
         let s_ip = server_local_addr.ip().to_canonical();
-        let table = if c_ip.is_ipv4() && s_ip.is_ipv4() {
-            "/proc/net/tcp"
+        let tables: &[&str] = if c_ip.is_ipv4() && s_ip.is_ipv4() {
+            &["/proc/net/tcp", "/proc/net/tcp6"]
         } else {
-            "/proc/net/tcp6"
+            &["/proc/net/tcp6"]
         };
-        let content = fs::read_to_string(table).ok()?;
-        for line in content.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() < 10 {
-                continue;
-            }
-            let Some((l_ip, l_port)) = parse_proc_addr(cols[1]) else {
+        for table in tables {
+            let Ok(content) = fs::read_to_string(table) else {
                 continue;
             };
-            let Some((r_ip, r_port)) = parse_proc_addr(cols[2]) else {
-                continue;
-            };
-            if l_port == client_addr.port()
-                && r_port == server_local_addr.port()
-                && l_ip == c_ip
-                && r_ip == s_ip
-            {
-                return cols[9].parse::<u64>().ok();
+            for line in content.lines().skip(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() < 10 {
+                    continue;
+                }
+                let Some((l_ip, l_port)) = parse_proc_addr(cols[1]) else {
+                    continue;
+                };
+                let Some((r_ip, r_port)) = parse_proc_addr(cols[2]) else {
+                    continue;
+                };
+                if l_port == client_addr.port()
+                    && r_port == server_local_addr.port()
+                    && l_ip == c_ip
+                    && r_ip == s_ip
+                {
+                    return cols[9].parse::<u64>().ok();
+                }
             }
         }
         None

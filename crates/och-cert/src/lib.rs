@@ -190,8 +190,21 @@ impl CertificateAuthority {
             .map_err(|e| OchError::cert(e.to_string()))
     }
 
-    /// Issues a 365-day leaf certificate (notBefore = now - 24h) strictly populated with SAN.
+    /// Issues a 365-day server leaf certificate (notBefore = now - 24h) strictly populated with SAN.
     pub fn issue_leaf_uncached(&self, host: &str) -> Result<IssuedLeafCert, OchError> {
+        self.issue_leaf_with_eku(host, ExtendedKeyUsagePurpose::ServerAuth)
+    }
+
+    /// Issues a 365-day client authentication leaf certificate (mTLS) signed by this CA.
+    pub fn issue_client_leaf_uncached(&self, host: &str) -> Result<IssuedLeafCert, OchError> {
+        self.issue_leaf_with_eku(host, ExtendedKeyUsagePurpose::ClientAuth)
+    }
+
+    fn issue_leaf_with_eku(
+        &self,
+        host: &str,
+        eku: ExtendedKeyUsagePurpose,
+    ) -> Result<IssuedLeafCert, OchError> {
         let normalized = normalize_host(host);
         if normalized.is_empty() {
             return Err(OchError::invalid_input("certificate host cannot be empty"));
@@ -214,7 +227,7 @@ impl CertificateAuthority {
         params.subject_alt_names = vec![san];
         params.is_ca = IsCa::NoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.extended_key_usages = vec![eku];
 
         let now = OffsetDateTime::now_utc();
         params.not_before = now - Duration::hours(24);

@@ -8,12 +8,14 @@ pub mod throttle;
 
 pub use charles_xml::{CharlesImportReport, import_charles_xml};
 pub use engine::{
-    CompiledRuleSet, MatchedBreakpoint, ResolvedMapLocal, ResolvedMapRemote, RuleEngine,
-    RuleTestResult, infer_mime_from_ext,
+    AccessControlDecision, CompiledRuleSet, MatchedBreakpoint, ResolvedMapLocal, ResolvedMapRemote,
+    RuleEngine, RuleTestResult, infer_mime_from_ext,
 };
 pub use matcher::{CompiledMatcher, HeaderCondition, RequestMatchInput, RuleMatcher};
 pub use model::{
-    BreakpointRule, BreakpointTimeoutAction, MapLocalRule, MapRemoteRule, RewriteAction,
+    AllowListRule, BlockAction, BlockListRule, BreakpointRule, BreakpointTimeoutAction,
+    ClientCertRule, DEFAULT_MIRROR_MAX_FILE_BYTES, DnsSpoofRule, DnsSpoofingConfig, MapLocalRule,
+    MapRemoteRule, MirrorConfig, MirrorRule, NoCachingConfig, ReverseProxyRule, RewriteAction,
     RewriteActionKind, RewritePhase, RewriteRule, RuleEntry, RuleSetConfig, RuleToolKind,
     ScriptRule, TextMatch,
 };
@@ -403,5 +405,254 @@ mod tests {
         engine.save_json(&json_path).unwrap();
         let reloaded = RuleEngine::load_json(&json_path).unwrap();
         assert_eq!(reloaded.get_config(), cfg);
+    }
+
+    #[test]
+    fn block_list_overrides_allow_list_and_allow_list_enforces_whitelist() {
+        let engine = RuleEngine::new(RuleSetConfig {
+            block_list_enabled: true,
+            block_list: vec![BlockListRule {
+                id: "bl-deny".to_string(),
+                name: "Block secret path".to_string(),
+                enabled: true,
+                matcher: RuleMatcher {
+                    host: Some("api.example.com".to_string()),
+                    path: Some("/admin/*".to_string()),
+                    ..RuleMatcher::default()
+                },
+                action: BlockAction::RejectStatus {
+                    status_code: 451,
+                    message: "denied".to_string(),
+                },
+            }],
+            allow_list_enabled: true,
+            allow_list_action: BlockAction::CloseConnection,
+            allow_list: vec![AllowListRule {
+                id: "al-api".to_string(),
+                name: "Allow api.example.com".to_string(),
+                enabled: true,
+                matcher: RuleMatcher {
+                    host: Some("api.example.com".to_string()),
+                    ..RuleMatcher::default()
+                },
+            }],
+            ..RuleSetConfig::default()
+        })
+        .unwrap();
+
+        let snap = engine.snapshot();
+        // Priority 1: Block List beats Allow List.
+        let blocked = snap.evaluate_access_control(&RequestMatchInput {
+            scheme: "https",
+            method: "GET",
+            host: "api.example.com",
+            port: 443,
+            path: "/admin/keys",
+            query: "",
+            headers: &[],
+            body: None,
+        });
+        assert!(matches!(
+            blocked,
+            AccessControlDecision::BlockedByBlockList {
+                rule_id,
+                action: BlockAction::RejectStatus { status_code: 451, .. }
+            } if rule_id == "bl-deny"
+        ));
+
+        // Priority 2: Allowed host passes.
+        let allowed = snap.evaluate_access_control(&RequestMatchInput {
+            scheme: "https",
+            method: "GET",
+            host: "api.example.com",
+            port: 443,
+            path: "/v1/health",
+            query: "",
+            headers: &[],
+            body: None,
+        });
+        assert_eq!(allowed, AccessControlDecision::Allow);
+
+        // Priority 3: Unlisted host is rejected by Allow List.
+        let denied = snap.evaluate_access_control(&RequestMatchInput {
+            scheme: "https",
+            method: "GET",
+            host: "other.example.com",
+            port: 443,
+            path: "/v1/health",
+            query: "",
+            headers: &[],
+            body: None,
+        });
+        assert_eq!(
+            denied,
+            AccessControlDecision::BlockedByAllowList {
+                action: BlockAction::CloseConnection,
+            }
+        );
+
+        // Empty allow list must NOT block requests even when enabled.
+        let empty_allow = RuleEngine::new(RuleSetConfig {
+            allow_list_enabled: true,
+            allow_list: Vec::new(),
+            ..RuleSetConfig::default()
+        })
+        .unwrap();
+        assert_eq!(
+            empty_allow.snapshot().evaluate_access_control(&RequestMatchInput {
+                scheme: "https",
+                method: "GET",
+                host: "any.example.com",
+                port: 443,
+                path: "/",
+                query: "",
+                headers: &[],
+                body: None,
+            }),
+            AccessControlDecision::Allow
+        );
+    }
+
+    #[test]
+    fn no_caching_mutates_request_and_response_headers_deterministically() {
+        let mut req_headers = vec![
+            HeaderPair::new("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            HeaderPair::new("If-None-Match", "\"abc\""),
+            HeaderPair::new("Cache-Control", "max-age=60"),
+            HeaderPair::new("X-Keep", "1"),
+        ];
+        CompiledRuleSet::apply_request_no_caching(&mut req_headers);
+        assert!(!req_headers.iter().any(|h| h.name.eq_ignore_ascii_case("if-modified-since")));
+        assert!(!req_headers.iter().any(|h| h.name.eq_ignore_ascii_case("if-none-match")));
+        assert!(req_headers.iter().any(|h| h.name == "Pragma" && h.value == "no-cache"));
+        assert!(req_headers.iter().any(|h| h.name == "Cache-Control" && h.value == "no-cache"));
+        assert!(req_headers.iter().any(|h| h.name == "X-Keep" && h.value == "1"));
+
+        let mut res_headers = vec![
+            HeaderPair::new("ETag", "\"xyz\""),
+            HeaderPair::new("Last-Modified", "Thu, 01 Jan 1970 00:00:00 GMT"),
+            HeaderPair::new("Expires", "Fri, 01 Jan 2030 00:00:00 GMT"),
+            HeaderPair::new("Content-Type", "application/json"),
+        ];
+        CompiledRuleSet::apply_response_no_caching(&mut res_headers);
+        assert!(!res_headers.iter().any(|h| h.name.eq_ignore_ascii_case("etag")));
+        assert!(!res_headers.iter().any(|h| h.name.eq_ignore_ascii_case("last-modified")));
+        assert!(!res_headers.iter().any(|h| h.name.eq_ignore_ascii_case("expires")));
+        assert!(res_headers.iter().any(|h| {
+            h.name == "Cache-Control" && h.value == "no-cache, no-store, must-revalidate"
+        }));
+        assert!(res_headers.iter().any(|h| h.name == "Pragma" && h.value == "no-cache"));
+    }
+
+    #[test]
+    fn client_cert_p12_is_rejected_with_openssl_hint_and_charles_xml_imports_v02a_tools() {
+        let p12_err = RuleEngine::new(RuleSetConfig {
+            client_certificates_enabled: true,
+            client_certificates: vec![ClientCertRule {
+                id: "cc-1".to_string(),
+                name: "bad".to_string(),
+                enabled: true,
+                host: "*.mtls.example".to_string(),
+                port: Some(443),
+                cert_path: Some(std::path::PathBuf::from("/tmp/client.p12")),
+                key_path: None,
+                cert_pem: None,
+                key_pem: None,
+            }],
+            ..RuleSetConfig::default()
+        });
+        let msg = p12_err.err().expect("p12 must fail").to_string();
+        assert!(msg.contains("openssl pkcs12"), "expected openssl hint, got: {msg}");
+
+        let xml = r#"<?xml version='1.0' encoding='UTF-8' ?>
+        <charles-export>
+          <blacklist>
+            <toolEnabled>true</toolEnabled>
+            <action>1</action>
+            <locations>
+              <locationPatterns>
+                <locationMatch><location><host>ads.example.com</host></location><enabled>true</enabled></locationMatch>
+              </locationPatterns>
+            </locations>
+          </blacklist>
+          <whitelist>
+            <toolEnabled>true</toolEnabled>
+            <action>0</action>
+            <locations>
+              <locationPatterns>
+                <locationMatch><location><host>api.example.com</host><port>443</port></location><enabled>true</enabled></locationMatch>
+              </locationPatterns>
+            </locations>
+          </whitelist>
+          <dnsSpoofing>
+            <toolEnabled>true</toolEnabled>
+            <spoofs>
+              <dnsSpoof><host>*.staging.example</host><address>127.0.0.1</address><enabled>true</enabled></dnsSpoof>
+            </spoofs>
+          </dnsSpoofing>
+          <noCaching>
+            <toolEnabled>true</toolEnabled>
+            <useSelectedLocations>true</useSelectedLocations>
+            <locations>
+              <locationMatch><location><host>nocache.example</host></location></locationMatch>
+            </locations>
+          </noCaching>
+          <mirror>
+            <toolEnabled>true</toolEnabled>
+            <savePath>/tmp/och-mirror</savePath>
+            <useSelectedLocations>true</useSelectedLocations>
+            <locations>
+              <locationMatch><location><host>cdn.example</host></location></locationMatch>
+            </locations>
+          </mirror>
+          <reverseProxies>
+            <enabled>true</enabled>
+            <reverseProxies>
+              <reverseProxy>
+                <localPort>19090</localPort>
+                <remoteHost>127.0.0.1</remoteHost>
+                <remotePort>8080</remotePort>
+                <preserveHostHeader>true</preserveHostHeader>
+                <enabled>true</enabled>
+              </reverseProxy>
+            </reverseProxies>
+          </reverseProxies>
+          <clientCertificates>
+            <toolEnabled>true</toolEnabled>
+            <certificates>
+              <clientCertificate>
+                <location><host>legacy.mtls.example</host><port>443</port></location>
+                <file>/tmp/legacy.p12</file>
+                <enabled>true</enabled>
+              </clientCertificate>
+              <clientCertificate>
+                <location><host>modern.mtls.example</host><port>443</port></location>
+                <file>/tmp/client-cert.pem</file>
+                <keyFile>/tmp/client-key.pem</keyFile>
+                <enabled>true</enabled>
+              </clientCertificate>
+            </certificates>
+          </clientCertificates>
+        </charles-export>"#;
+
+        let (cfg, report) = import_charles_xml(xml).unwrap();
+        assert_eq!(report.block_list_imported, 1);
+        assert_eq!(report.allow_list_imported, 1);
+        assert_eq!(report.dns_spoofing_imported, 1);
+        assert_eq!(report.no_caching_imported, 1);
+        assert_eq!(report.mirror_imported, 1);
+        assert_eq!(report.reverse_proxies_imported, 1);
+        assert_eq!(report.client_certs_imported, 1);
+        assert!(report.warnings.iter().any(|w| w.contains("openssl pkcs12")));
+        assert_eq!(cfg.dns_spoofing.rules[0].address, "127.0.0.1");
+        assert!(cfg.reverse_proxies[0].preserve_host);
+        assert_eq!(cfg.allow_list_action, BlockAction::CloseConnection);
+
+        let engine = RuleEngine::new(cfg).unwrap();
+        let test_res = engine
+            .test_url_match("GET", "https://api.staging.example/v1/x", &[])
+            .unwrap();
+        assert_eq!(test_res.dns_spoofed_target.as_deref(), Some("127.0.0.1"));
+        assert!(test_res.allow_list_blocked);
     }
 }

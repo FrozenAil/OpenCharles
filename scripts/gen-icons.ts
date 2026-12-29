@@ -162,6 +162,30 @@ function encodePngRgba(width: number, height: number, rgba: Buffer): Buffer {
   ]);
 }
 
+function encodeIcoFromPngs(frames: ReadonlyArray<{ size: number; data: Buffer }>): Buffer {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(frames.length, 4);
+
+  const dirEntries: Buffer[] = [];
+  let offset = 6 + frames.length * 16;
+  for (const frame of frames) {
+    const entry = Buffer.alloc(16);
+    entry[0] = frame.size >= 256 ? 0 : frame.size;
+    entry[1] = frame.size >= 256 ? 0 : frame.size;
+    entry[2] = 0;
+    entry[3] = 0;
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
+    entry.writeUInt32LE(frame.data.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    dirEntries.push(entry);
+    offset += frame.data.length;
+  }
+  return Buffer.concat([header, ...dirEntries, ...frames.map((f) => f.data)]);
+}
+
 export function generateIcons(options: GenIconsOptions = {}): GenIconsResult {
   const outDir = path.resolve(options.outDir ?? path.resolve(process.cwd(), "src-tauri", "icons"));
   const grayscale = options.grayscale ?? false;
@@ -183,6 +207,13 @@ export function generateIcons(options: GenIconsOptions = {}): GenIconsResult {
   writeIcon("128x128@2x.png", 256);
   writeIcon("icon.png", 512);
   writeIcon("tray-icon.png", 32, true);
+
+  const icoFrames = [16, 32, 48, 256].map((size) => ({
+    size,
+    data: encodePngRgba(size, size, renderOpenCharlesRgba(size, { grayscale })),
+  }));
+  fs.writeFileSync(path.join(outDir, "icon.ico"), encodeIcoFromPngs(icoFrames));
+  files.push("icon.ico");
 
   if (process.platform === "darwin") {
     const iconsetDir = path.join(outDir, "OpenCharles.iconset");

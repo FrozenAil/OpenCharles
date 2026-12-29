@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example: v0.2.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  OPENCHARLES_LIVE_SYSTEM_PROXY: "0"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            bundles: dmg,app
+            archive_ext: tar.gz
+            artifact_name: opencharles-aarch64-apple-darwin
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            bundles: dmg,app
+            archive_ext: tar.gz
+            artifact_name: opencharles-x86_64-apple-darwin
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+            archive_ext: tar.gz
+            artifact_name: opencharles-x86_64-unknown-linux-gnu
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            bundles: nsis,msi
+            archive_ext: zip
+            artifact_name: opencharles-x86_64-pc-windows-msvc
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config \
+            rpm \
+            file
+
+      - name: Install NASM for aws-lc-sys on Windows
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack pnpm and install frontend dependencies
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+
+      - name: Build frontend assets
+        run: corepack pnpm build
+
+      - name: Build standalone headless CLI and daemon binaries
+        shell: bash
+        run: |
+          cargo build --release --target "${{ matrix.target }}" --bin och --bin opencharlesd --bin och-watchdog
+
+      - name: Package headless CLI archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          if [[ -n "${{ inputs.tag }}" ]]; then TAG="${{ inputs.tag }}"; fi
+          OUT_DIR="release-dist"
+          STAGE_DIR="cli-stage"
+          rm -rf "$OUT_DIR" "$STAGE_DIR"
+          mkdir -p "$OUT_DIR" "$STAGE_DIR"
+          cp "target/${{ matrix.target }}/release/och" \
+             "target/${{ matrix.target }}/release/opencharlesd" \
+             "target/${{ matrix.target }}/release/och-watchdog" \
+             "$STAGE_DIR/"
+          chmod 755 "$STAGE_DIR/"*
+          tar -czf "$OUT_DIR/opencharles-cli-${TAG}-${{ matrix.target }}.tar.gz" -C "$STAGE_DIR" .
+
+      - name: Package headless CLI archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { $env:GITHUB_REF_NAME }
+          $outDir = "release-dist"
+          $stageDir = "cli-stage"
+          Remove-Item -Recurse -Force $outDir, $stageDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $outDir, $stageDir | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/och.exe",
+                    "target/${{ matrix.target }}/release/opencharlesd.exe",
+                    "target/${{ matrix.target }}/release/och-watchdog.exe" $stageDir
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "$outDir/opencharles-cli-$tag-${{ matrix.target }}.zip"
+
+      - name: Build unsigned desktop installers via Tauri
+        shell: bash
+        run: |
+          corepack pnpm tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign
+
+      - name: Collect platform desktop artifacts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          if [[ -n "${{ inputs.tag }}" ]]; then TAG="${{ inputs.tag }}"; fi
+          BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
+          if [[ -d "$BUNDLE_ROOT/dmg" ]]; then
+            cp "$BUNDLE_ROOT"/dmg/*.dmg release-dist/
+          fi
+          if [[ -d "$BUNDLE_ROOT/macos/OpenCharles.app" ]]; then
+            tar -czf "release-dist/OpenCharles-${TAG}-${{ matrix.target }}.app.tar.gz" -C "$BUNDLE_ROOT/macos" OpenCharles.app
+          fi
+          if [[ -d "$BUNDLE_ROOT/deb" ]]; then
+            cp "$BUNDLE_ROOT"/deb/*.deb release-dist/
+          fi
+          if [[ -d "$BUNDLE_ROOT/rpm" ]]; then
+            cp "$BUNDLE_ROOT"/rpm/*.rpm release-dist/
+          fi
+          if [[ -d "$BUNDLE_ROOT/appimage" ]]; then
+            cp "$BUNDLE_ROOT"/appimage/*.AppImage release-dist/
+          fi
+          ls -lh release-dist/
+
+      - name: Collect platform desktop artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundleRoot = "target/${{ matrix.target }}/release/bundle"
+          if (Test-Path "$bundleRoot/nsis") {
+            Copy-Item "$bundleRoot/nsis/*.exe" release-dist/
+          }
+          if (Test-Path "$bundleRoot/msi") {
+            Copy-Item "$bundleRoot/msi/*.msi" release-dist/
+          }
+          Get-ChildItem release-dist/
+
+      - name: Upload platform release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          cd dist-all
+          sha256sum * | sort -k 2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish unsigned release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: OpenCharles ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            Unsigned release artifacts built automatically via `--no-sign` for macOS (Apple Silicon & Intel), Linux (`x86_64`), and Windows (`x86_64`).
+
+            ### First-launch notes (unsigned builds)
+            - **macOS**: If Gatekeeper blocks `OpenCharles.app`, run: `xattr -cr /Applications/OpenCharles.app`
+            - **Windows**: Click **More info -> Run anyway** if SmartScreen prompts for an unsigned installer.
+            - **Linux**: `chmod +x OpenCharles_*.AppImage` (or install the `.deb` / `.rpm` package).
+            - **Verify integrity**: `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS).
+          files: |
+            dist-all/*

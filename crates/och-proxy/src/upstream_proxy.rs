@@ -1,3 +1,4 @@
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -19,13 +20,29 @@ pub enum UpstreamProxyScheme {
 }
 
 /// Validated upstream proxy endpoint (`http://`, `socks5://`, or `socks5h://`) for chaining.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` and `Display` always mask passwords via [`Self::display_redacted`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamProxyConfig {
     pub scheme: UpstreamProxyScheme,
     pub host: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<(String, String)>,
+}
+
+impl fmt::Debug for UpstreamProxyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpstreamProxyConfig")
+            .field("url", &self.display_redacted())
+            .finish()
+    }
+}
+
+impl fmt::Display for UpstreamProxyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display_redacted())
+    }
 }
 
 impl UpstreamProxyConfig {
@@ -65,13 +82,15 @@ impl UpstreamProxyConfig {
         };
 
         let (auth, host_port) = if let Some((userinfo, hp)) = authority_part.rsplit_once('@') {
-            let (user, pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+            let (raw_user, raw_pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+            let user = decode_percent_component(raw_user);
+            let pass = decode_percent_component(raw_pass);
             if user.is_empty() {
                 return Err(OchError::invalid_input(
                     "upstream proxy credentials missing username",
                 ));
             }
-            (Some((user.to_string(), pass.to_string())), hp)
+            (Some((user, pass)), hp)
         } else {
             (None, authority_part)
         };
@@ -112,7 +131,12 @@ impl UpstreamProxyConfig {
             self.host.clone()
         };
         match &self.auth {
-            Some((user, pass)) => format!("{scheme}://{user}:{pass}@{host}:{}", self.port),
+            Some((user, pass)) => format!(
+                "{scheme}://{}:{}@{host}:{}",
+                encode_userinfo_component(user),
+                encode_userinfo_component(pass),
+                self.port
+            ),
             None => format!("{scheme}://{host}:{}", self.port),
         }
     }
@@ -387,6 +411,47 @@ fn find_header_terminator(buf: &[u8]) -> Option<usize> {
         .map(|pos| pos + 4)
 }
 
+fn decode_percent_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn encode_userinfo_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn strip_ipv6_brackets(host: &str) -> &str {
     let trimmed = host.trim();
     trimmed
@@ -453,13 +518,18 @@ mod tests {
         assert_eq!(bare.port, 7897);
         assert_eq!(bare.raw_url(), "http://127.0.0.1:7897");
 
-        let s5 = UpstreamProxyConfig::parse("socks5h://user:secret@[::1]:1080/")
+        let s5 = UpstreamProxyConfig::parse("socks5h://user:p%40ss%3A1@[::1]:1080/")
             .unwrap()
             .unwrap();
         assert_eq!(s5.scheme, UpstreamProxyScheme::Socks5);
         assert_eq!(s5.host, "::1");
         assert_eq!(s5.port, 1080);
+        assert_eq!(s5.auth, Some(("user".to_string(), "p@ss:1".to_string())));
         assert_eq!(s5.display_redacted(), "socks5://user:***@[::1]:1080");
+        assert!(!format!("{s5:?}").contains("p@ss:1"));
+        assert!(!format!("{s5}").contains("p@ss:1"));
+        assert!(!format!("{s5:?}").contains("p%40ss"));
+        assert_eq!(s5.raw_url(), "socks5://user:p%40ss%3A1@[::1]:1080");
 
         assert!(UpstreamProxyConfig::parse("ftp://127.0.0.1:21").is_err());
         assert!(UpstreamProxyConfig::parse("http://127.0.0.1").is_err());

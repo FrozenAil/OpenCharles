@@ -26,6 +26,19 @@ function run(command: string, commandArgs: string[]): Promise<number> {
   });
 }
 
+function extractTargetArg(argv: string[]): string | null {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--target" && argv[i + 1]) {
+      return argv[i + 1] ?? null;
+    }
+    if (arg && arg.startsWith("--target=")) {
+      return arg.slice("--target=".length);
+    }
+  }
+  return null;
+}
+
 async function main(): Promise<void> {
   if (args[0] === "gen-bindings") {
     const code = await run("cargo", [
@@ -40,14 +53,17 @@ async function main(): Promise<void> {
     process.exit(code);
   }
 
-  const releaseDir = path.join(process.cwd(), "target", "release");
+  const explicitTarget = extractTargetArg(args);
+  const releaseDir = explicitTarget
+    ? path.join(process.cwd(), "target", explicitTarget, "release")
+    : path.join(process.cwd(), "target", "release");
   const standaloneOchPath = path.join(releaseDir, "och");
   const backupOchPath = path.join(releaseDir, ".och-standalone.bak");
   const guardUnixStandaloneOch = args[0] === "build" && process.platform !== "win32";
   let backedUpStandalone = false;
 
   if (args[0] === "build") {
-    await prepareSidecars();
+    await prepareSidecars(explicitTarget);
     if (guardUnixStandaloneOch && fs.existsSync(standaloneOchPath)) {
       const size = fs.statSync(standaloneOchPath).size;
       if (size > STANDALONE_OCH_MIN_BYTES) {

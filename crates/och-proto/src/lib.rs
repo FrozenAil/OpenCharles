@@ -1,3 +1,4 @@
+pub mod body_inspector;
 pub mod connect;
 pub mod frame_store;
 pub mod grpc;
@@ -13,6 +14,14 @@ use och_core::OchError;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, SerializeOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use body_inspector::{
+    FormField, FormUrlEncodedPayload, GraphQlOperation, GraphQlPayload, MAX_MSGPACK_DEPTH,
+    MAX_MSGPACK_ELEMENTS, MAX_MSGPACK_INPUT_BYTES, MAX_MULTIPART_PARTS, MAX_PART_PREVIEW_BYTES,
+    MessagePackPayload, MultipartFormPayload, MultipartPartInfo, StructuredBodyInspection,
+    StructuredBodyKind, extract_multipart_boundary, inspect_body_bytes, is_msgpack_content_type,
+    parse_form_urlencoded, parse_graphql_payload, parse_msgpack_payload, parse_multipart_form_data,
+};
 
 pub use connect::{
     ConnectEndStream, ConnectError, ConnectMode, ConnectStreamDecoded, decode_connect_stream,

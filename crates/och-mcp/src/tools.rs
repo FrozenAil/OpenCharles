@@ -7,7 +7,7 @@ use och_ai::{AiProviderKind, AiTraceFilter, AiTraceStore, diff_prompts};
 use och_core::{BodyPart, FlowId, is_grpc_or_connect_content_type};
 use och_proto::{
     GrpcFrameDecoder, ProtoService, StreamFrameStore, decode_connect_stream,
-    extract_grpc_status_summary,
+    extract_grpc_status_summary, inspect_body_bytes, is_msgpack_content_type,
 };
 use och_redact::Redactor;
 use och_rules::{CompiledRegex, LocationPattern, RuleEngine, RuleEntry};
@@ -242,7 +242,12 @@ impl OpenCharlesMcpServer {
                                 | "internal_token"
                         )
                     {
-                        out.insert(k.clone(), Value::String(self.redactor.redact_header_value(k, sv)));
+                        let masked = if lower == "authorization" {
+                            self.redactor.redact_header_value(k, sv)
+                        } else {
+                            self.redactor.redact_secret_auto(sv, "secret")
+                        };
+                        out.insert(k.clone(), Value::String(masked));
                     } else {
                         out.insert(k.clone(), self.redact_json_value(v));
                     }
@@ -276,6 +281,14 @@ impl OpenCharlesMcpServer {
             "active_rules": self.rules.active_rule_count(),
             "pending_breakpoints": self.bridge.pending_breakpoint_count(),
             "throttle_enabled": cfg.throttle.enabled,
+            "block_list_count": cfg.block_list.len(),
+            "allow_list_enabled": cfg.allow_list_enabled,
+            "allow_list_count": cfg.allow_list.len(),
+            "no_caching_enabled": cfg.no_caching.enabled,
+            "dns_spoof_count": cfg.dns_spoofing.rules.len(),
+            "mirror_enabled": cfg.mirror.enabled,
+            "reverse_proxies_count": cfg.reverse_proxies.len(),
+            "client_certs_count": cfg.client_certificates.len(),
             "proto_files_loaded": self.proto.registry().loaded_file_count(),
             "allow_lan": self.bridge.allow_lan(),
         });
@@ -547,6 +560,34 @@ impl OpenCharlesMcpServer {
             });
             return self.json_ok(&payload);
         };
+
+        let want_structured = decode_mode == "structured"
+            || (decode_mode == "auto" && is_msgpack_content_type(ct_for_part));
+        if want_structured {
+            let raw = self
+                .storage
+                .l3()
+                .read_slice(handle, 0, handle.raw_size.min(4 * 1024 * 1024) as usize)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            let insp = inspect_body_bytes(
+                &detail.summary.method,
+                ct_for_part,
+                &raw,
+                handle.raw_size,
+                handle.truncated || (raw.len() as u64) < handle.raw_size,
+            );
+            let val = serde_json::to_value(&insp)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            let redacted_val = self.redact_json_value(&val);
+            let payload = json!({
+                "redacted": true,
+                "flow_id": p.flow_id,
+                "part": p.part,
+                "decode_mode": "structured",
+                "structured": redacted_val,
+            });
+            return self.json_ok(&payload);
+        }
 
         let want_grpc_frames = decode_mode == "grpc_frames" || (decode_mode == "auto" && is_proto_ct);
         if want_grpc_frames {
@@ -820,13 +861,30 @@ impl OpenCharlesMcpServer {
         self.json_ok(&payload)
     }
 
-    #[tool(description = "List all active SSL Proxying, dynamically pinned bypass hosts, Map Local, Map Remote, Rewrite, Breakpoint, Throttle, and Script rules.")]
+    #[tool(description = "List all active SSL Proxying, pinned bypass hosts, Map Local/Remote, Rewrite, Breakpoint, Throttle, Script, Block/Allow List, No Caching, DNS Spoofing, Mirror, Reverse Proxy, and Client Cert rules (private keys redacted).")]
     async fn list_rules(
         &self,
         Parameters(_): Parameters<EmptyParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let cfg = self.rules.get_config();
         let pinned = self.rules.list_pinned_hosts();
+        let safe_client_certs: Vec<Value> = cfg
+            .client_certificates
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "enabled": c.enabled,
+                    "host": c.host,
+                    "port": c.port,
+                    "cert_path": c.cert_path,
+                    "key_path": c.key_path,
+                    "has_inline_cert": c.cert_pem.is_some(),
+                    "key_pem": c.key_pem.as_ref().map(|_| "[REDACTED:private-key]"),
+                })
+            })
+            .collect();
         let payload = json!({
             "redacted": true,
             "ssl_proxying": cfg.ssl_proxying,
@@ -839,6 +897,18 @@ impl OpenCharlesMcpServer {
             "throttle": cfg.throttle,
             "scripts_enabled": cfg.scripts_enabled,
             "scripts": cfg.scripts,
+            "block_list_enabled": cfg.block_list_enabled,
+            "block_list": cfg.block_list,
+            "allow_list_enabled": cfg.allow_list_enabled,
+            "allow_list_action": cfg.allow_list_action,
+            "allow_list": cfg.allow_list,
+            "no_caching": cfg.no_caching,
+            "dns_spoofing": cfg.dns_spoofing,
+            "mirror": cfg.mirror,
+            "reverse_proxies_enabled": cfg.reverse_proxies_enabled,
+            "reverse_proxies": cfg.reverse_proxies,
+            "client_certificates_enabled": cfg.client_certificates_enabled,
+            "client_certificates": safe_client_certs,
         });
         self.json_ok(&payload)
     }
