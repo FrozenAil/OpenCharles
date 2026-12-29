@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import React, { Suspense, useEffect, useMemo, useState } from "react";
-import type { FlowDetailDto, HeaderPairDto } from "../../bindings";
+import type { FlowDetailDto, HeaderPairDto, StructuredBodyInspectionDto } from "../../bindings";
 import { executeAction } from "../../platform/actions";
 import {
   classifyStatus,
@@ -49,15 +49,55 @@ const LazyGrpcView = React.lazy(() => import("./GrpcView").then((m) => ({ defaul
 const LazyWsFramesView = React.lazy(() =>
   import("./WsFramesView").then((m) => ({ default: m.WsFramesView })),
 );
+const LazyFormBodyView = React.lazy(() =>
+  import("./StructuredBodyViews").then((m) => ({ default: m.FormBodyView })),
+);
+const LazyMultipartBodyView = React.lazy(() =>
+  import("./StructuredBodyViews").then((m) => ({ default: m.MultipartBodyView })),
+);
+const LazyGraphQlBodyView = React.lazy(() =>
+  import("./StructuredBodyViews").then((m) => ({ default: m.GraphQlBodyView })),
+);
+const LazyMessagePackBodyView = React.lazy(() =>
+  import("./StructuredBodyViews").then((m) => ({ default: m.MessagePackBodyView })),
+);
 
 const CHUNK_LIMIT = 65_536;
 const LARGE_BODY_THRESHOLD = 2 * 1024 * 1024;
+const MAX_STRUCTURED_BYTES = 8 * 1024 * 1024;
 
-type PayloadViewMode = "pretty" | "tree" | "form" | "raw" | "hex" | "sse";
+function isStructuredCandidate(contentType: string | null, urlPath: string | null): boolean {
+  const ct = (contentType ?? "").toLowerCase();
+  if (
+    ct.includes("application/x-www-form-urlencoded") ||
+    ct.includes("multipart/form-data") ||
+    ct.includes("application/graphql") ||
+    ct.includes("msgpack") ||
+    ct.includes("messagepack")
+  ) {
+    return true;
+  }
+  if (ct.includes("json") && (urlPath ?? "").toLowerCase().includes("graphql")) {
+    return true;
+  }
+  return false;
+}
+
+type PayloadViewMode =
+  | "pretty"
+  | "tree"
+  | "form"
+  | "multipart"
+  | "graphql"
+  | "msgpack"
+  | "raw"
+  | "hex"
+  | "sse";
 
 interface BodyInspectorProps {
   flowId: number;
   part: "request" | "response";
+  urlPath: string | null;
   contentType: string | null;
   rawSize: number;
   blobHashHex: string | null;
@@ -68,6 +108,7 @@ interface BodyInspectorProps {
 const BodyInspector: React.FC<BodyInspectorProps> = ({
   flowId,
   part,
+  urlPath,
   contentType,
   rawSize,
   blobHashHex,
@@ -96,8 +137,6 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
     key: "",
     value: isSse ? "sse" : "pretty",
   });
-  const mode: PayloadViewMode =
-    modeState.key === targetKey ? modeState.value : isSse ? "sse" : "pretty";
   const setMode = (next: PayloadViewMode): void => {
     setModeState({ key: targetKey, value: next });
   };
@@ -112,6 +151,52 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
   };
 
   const fetchKey = `${targetKey}:${offset}:${redacted ? 1 : 0}`;
+  const structuredEligible =
+    rawSize > 0 && rawSize <= MAX_STRUCTURED_BYTES && isStructuredCandidate(contentType, urlPath);
+  const [structuredState, setStructuredState] = useState<{
+    key: string;
+    inspection: StructuredBodyInspectionDto | null;
+  }>({ key: "", inspection: null });
+  const structuredKey = structuredEligible ? `${targetKey}:${redacted ? 1 : 0}` : "";
+  const structured =
+    structuredKey && structuredState.key === structuredKey ? structuredState.inspection : null;
+
+  const autoMode: PayloadViewMode =
+    structured?.body.kind === "form_url_encoded"
+      ? "form"
+      : structured?.body.kind === "multipart_form"
+        ? "multipart"
+        : structured?.body.kind === "graph_ql"
+          ? "graphql"
+          : structured?.body.kind === "message_pack"
+            ? "msgpack"
+            : isSse
+              ? "sse"
+              : "pretty";
+  const effectiveMode: PayloadViewMode = modeState.key === targetKey ? modeState.value : autoMode;
+
+  useEffect(() => {
+    if (!structuredKey || !structuredEligible || (mediaKind && mediaUrl)) {
+      return;
+    }
+    let active = true;
+    void ipc
+      .inspectStructuredBody(flowId, part, redacted)
+      .then((inspection) => {
+        if (active) {
+          setStructuredState({ key: structuredKey, inspection });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setStructuredState({ key: structuredKey, inspection: null });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [structuredKey, structuredEligible, flowId, part, redacted, mediaKind, mediaUrl]);
+
   const [payloadState, setPayloadState] = useState<{
     key: string;
     text: string;
@@ -225,28 +310,43 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
   return (
     <div className={styles.content}>
       <div className={styles.subBar}>
-        <Chip active={mode === "pretty"} onClick={() => setMode("pretty")}>
+        {structured?.body.kind === "form_url_encoded" || isForm ? (
+          <Chip active={effectiveMode === "form"} onClick={() => setMode("form")}>
+            {t.inspector.modeForm}
+          </Chip>
+        ) : null}
+        {structured?.body.kind === "multipart_form" ? (
+          <Chip active={effectiveMode === "multipart"} onClick={() => setMode("multipart")}>
+            {t.inspector.modeMultipart}
+          </Chip>
+        ) : null}
+        {structured?.body.kind === "graph_ql" ? (
+          <Chip active={effectiveMode === "graphql"} onClick={() => setMode("graphql")}>
+            {t.inspector.modeGraphql}
+          </Chip>
+        ) : null}
+        {structured?.body.kind === "message_pack" ? (
+          <Chip active={effectiveMode === "msgpack"} onClick={() => setMode("msgpack")}>
+            {t.inspector.modeMsgpack}
+          </Chip>
+        ) : null}
+        <Chip active={effectiveMode === "pretty"} onClick={() => setMode("pretty")}>
           {t.inspector.modePretty}
         </Chip>
         {isJson && !isLarge ? (
-          <Chip active={mode === "tree"} onClick={() => setMode("tree")}>
+          <Chip active={effectiveMode === "tree"} onClick={() => setMode("tree")}>
             {t.inspector.modeTree}
           </Chip>
         ) : null}
         {isSse ? (
-          <Chip active={mode === "sse"} onClick={() => setMode("sse")}>
+          <Chip active={effectiveMode === "sse"} onClick={() => setMode("sse")}>
             {t.inspector.modeSse(sseFrames.length)}
           </Chip>
         ) : null}
-        {isForm ? (
-          <Chip active={mode === "form"} onClick={() => setMode("form")}>
-            {t.inspector.modeForm}
-          </Chip>
-        ) : null}
-        <Chip active={mode === "raw"} onClick={() => setMode("raw")}>
+        <Chip active={effectiveMode === "raw"} onClick={() => setMode("raw")}>
           {t.inspector.modeRaw}
         </Chip>
-        <Chip active={mode === "hex"} onClick={() => setMode("hex")}>
+        <Chip active={effectiveMode === "hex"} onClick={() => setMode("hex")}>
           {t.inspector.modeHex}
         </Chip>
         <span
@@ -268,7 +368,23 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
           </div>
         ) : null}
 
-        {mode === "tree" && isJson && !isLarge ? (
+        {effectiveMode === "form" && structured?.body.kind === "form_url_encoded" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>{t.common.loading}</div>}>
+            <LazyFormBodyView payload={structured.body} onCopied={onCopied} />
+          </Suspense>
+        ) : effectiveMode === "multipart" && structured?.body.kind === "multipart_form" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>{t.common.loading}</div>}>
+            <LazyMultipartBodyView payload={structured.body} />
+          </Suspense>
+        ) : effectiveMode === "graphql" && structured?.body.kind === "graph_ql" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>{t.common.loading}</div>}>
+            <LazyGraphQlBodyView payload={structured.body} onCopied={onCopied} />
+          </Suspense>
+        ) : effectiveMode === "msgpack" && structured?.body.kind === "message_pack" ? (
+          <Suspense fallback={<div className={styles.emptyPane}>{t.common.loading}</div>}>
+            <LazyMessagePackBodyView payload={structured.body} onCopied={onCopied} />
+          </Suspense>
+        ) : effectiveMode === "tree" && isJson && !isLarge ? (
           <JsonTree
             jsonText={text}
             onCopied={onCopied}
@@ -277,13 +393,13 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
             formatNodesCount={t.inspector.jsonNodes}
             formatInvalidError={t.inspector.jsonInvalid}
           />
-        ) : mode === "hex" ? (
+        ) : effectiveMode === "hex" ? (
           <Suspense
             fallback={<div className={styles.emptyPane}>{t.inspector.loadingHexViewer}</div>}
           >
             <LazyHexViewer bytes={bytes} baseOffset={offset} />
           </Suspense>
-        ) : mode === "form" && isForm ? (
+        ) : effectiveMode === "form" && isForm ? (
           <div className={styles.scrollPad}>
             <table className={styles.kvTable}>
               <tbody>
@@ -296,7 +412,7 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
               </tbody>
             </table>
           </div>
-        ) : mode === "sse" && isSse ? (
+        ) : effectiveMode === "sse" && isSse ? (
           <div className={styles.sseList}>
             {sseFrames.map((f) => (
               <div key={f.index} className={styles.sseItem}>
@@ -313,7 +429,7 @@ const BodyInspector: React.FC<BodyInspectorProps> = ({
             fallback={<div className={styles.emptyPane}>{t.inspector.loadingCodeEditor}</div>}
           >
             <LazyCodeViewer
-              value={mode === "pretty" && !isLarge ? prettyText : text}
+              value={effectiveMode === "pretty" && !isLarge ? prettyText : text}
               language={detectCodeLanguage(contentType)}
               readOnly
               chunked={
@@ -391,6 +507,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
   const redactedPreview = useSessionStore((s) => s.redactedPreview);
   const setActiveTab = useSessionStore((s) => s.setActiveInspectorTab);
   const setRedactedPreview = useSessionStore((s) => s.setRedactedPreview);
+  const diffBaselineFlowId = useSessionStore((s) => s.diffBaselineFlowId);
+  const setDiffBaseline = useSessionStore((s) => s.setDiffBaseline);
+  const openFlowDiff = useSessionStore((s) => s.openFlowDiff);
   const refreshHostMetadata = useSessionStore((s) => s.refreshHostMetadata);
   const showToast = useSessionStore((s) => s.showToast);
 
@@ -539,6 +658,28 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
             <IconCopy size={11} />
             <span>{t.inspector.curl}</span>
           </Button>
+          <Button
+            size="small"
+            variant={diffBaselineFlowId === selectedFlowId ? "primary" : "default"}
+            onClick={() =>
+              setDiffBaseline(diffBaselineFlowId === selectedFlowId ? null : selectedFlowId)
+            }
+            data-testid="inspector-diff-baseline-btn"
+          >
+            <span>
+              {diffBaselineFlowId !== null && diffBaselineFlowId === selectedFlowId
+                ? t.inspector.baselineActive(diffBaselineFlowId)
+                : t.inspector.setBaseline}
+            </span>
+          </Button>
+          <Button
+            size="small"
+            onClick={() => openFlowDiff(selectedFlowId, diffBaselineFlowId)}
+            title={t.inspector.compareTitle}
+            data-testid="inspector-compare-btn"
+          >
+            <span>{t.inspector.compare}</span>
+          </Button>
         </div>
       </div>
 
@@ -686,6 +827,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
               <BodyInspector
                 flowId={selectedFlowId}
                 part="request"
+                urlPath={selectedFlowRow.path}
                 contentType={reqCt}
                 rawSize={detail?.requestBody?.rawSize ?? selectedFlowRow.reqBytes}
                 blobHashHex={detail?.requestBody?.hashHex ?? null}
@@ -726,6 +868,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({ aiTraceSlot }) => 
               <BodyInspector
                 flowId={selectedFlowId}
                 part="response"
+                urlPath={selectedFlowRow.path}
                 contentType={resCt}
                 rawSize={detail?.responseBody?.rawSize ?? selectedFlowRow.resBytes}
                 blobHashHex={detail?.responseBody?.hashHex ?? null}

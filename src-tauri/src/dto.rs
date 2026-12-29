@@ -5,22 +5,26 @@ use och_ai::{
     NormalizedPrompt, PromptDiffReport, ReassembledToolCall, ToolSpecSummary,
 };
 use och_core::{
-    BlobHandle, FlowDetail, FlowState, FlowSummary, HeaderPair, ProcessInfo, ROW_FLAG_IS_GRPC,
-    ROW_FLAG_IS_THROTTLED, ROW_FLAG_IS_WEBSOCKET, SortField, SortOrder, TimingMetrics, TlsMetadata,
-    ViewportQuery,
+    BlobHandle, BodyPart, FlowDetail, FlowState, FlowSummary, HeaderPair, ProcessInfo,
+    ROW_FLAG_IS_GRPC, ROW_FLAG_IS_THROTTLED, ROW_FLAG_IS_WEBSOCKET, SortField, SortOrder,
+    TimingMetrics, TlsMetadata, ViewportQuery,
 };
 use och_host::{
     BreakpointBodyMode, BreakpointEdit, BreakpointPhase, CaTrustInfo, ComposeDraft, ComposeHeader,
-    ConnectEndStreamInfo, DecodedStatusDetail, GrpcFlowInspection, GrpcMessageFrameInfo,
-    GrpcStatusSummary, LanPairingInfo, McpClientSnippets, PendingBreakpointInfo,
-    ProtoWorkspaceConfig, ProxyCaptureMode, RepeatSummary, ScriptLogEntry, SessionExportFormat,
-    SessionExportReport, SessionExportScope, SessionImportReport, StreamFrameRecord,
-    SystemProxyStatus,
+    ConnectEndStreamInfo, DecodedStatusDetail, FormField, FormUrlEncodedPayload,
+    GraphQlOperation, GraphQlPayload, GrpcFlowInspection, GrpcMessageFrameInfo, GrpcStatusSummary,
+    LanPairingInfo, McpClientSnippets, MessagePackPayload, MultipartFormPayload, MultipartPartInfo,
+    PendingBreakpointInfo, ProtoWorkspaceConfig, ProxyCaptureMode, RepeatSummary,
+    ReverseProxyStatus, ScriptLogEntry, SessionExportFormat, SessionExportReport,
+    SessionExportScope, SessionImportReport, StreamFrameRecord, StructuredBodyInspection,
+    StructuredBodyKind, SystemProxyStatus,
 };
 use och_rules::{
-    BreakpointRule, BreakpointTimeoutAction, CharlesImportReport, HeaderCondition, LocationPattern,
-    MapLocalRule, MapRemoteRule, PinnedHostInfo, RewriteAction, RewriteActionKind, RewritePhase,
-    RewriteRule, RuleMatcher, RuleSetConfig, RuleTestResult, RuleToolKind, ScriptRule, SslDecision,
+    AllowListRule, BlockAction, BlockListRule, BreakpointRule, BreakpointTimeoutAction,
+    CharlesImportReport, ClientCertRule, DnsSpoofRule, DnsSpoofingConfig, HeaderCondition,
+    LocationPattern, MapLocalRule, MapRemoteRule, MirrorConfig, MirrorRule, NoCachingConfig,
+    PinnedHostInfo, ReverseProxyRule, RewriteAction, RewriteActionKind, RewritePhase, RewriteRule,
+    RuleEntry, RuleMatcher, RuleSetConfig, RuleTestResult, RuleToolKind, ScriptRule, SslDecision,
     SslProxyingConfig, TextMatch, ThrottleConfig, ThrottlePreset, ThrottleProfile, ThrottleRule,
 };
 use serde::{Deserialize, Serialize};
@@ -146,6 +150,7 @@ pub struct HostStatusDto {
     pub recording: bool,
     pub allow_lan: bool,
     pub upstream_proxy_url: Option<String>,
+    pub upstream_proxy_redacted: Option<String>,
     pub detected_system_proxy: Option<String>,
     pub system_proxy_enabled: bool,
     pub system_proxy_mode: String,
@@ -522,6 +527,13 @@ pub enum RuleToolKindDto {
     Breakpoints,
     Throttle,
     Scripts,
+    BlockList,
+    AllowList,
+    NoCaching,
+    DnsSpoofing,
+    Mirror,
+    ReverseProxies,
+    ClientCertificates,
 }
 
 impl From<RuleToolKindDto> for RuleToolKind {
@@ -533,6 +545,13 @@ impl From<RuleToolKindDto> for RuleToolKind {
             RuleToolKindDto::Breakpoints => Self::Breakpoints,
             RuleToolKindDto::Throttle => Self::Throttle,
             RuleToolKindDto::Scripts => Self::Scripts,
+            RuleToolKindDto::BlockList => Self::BlockList,
+            RuleToolKindDto::AllowList => Self::AllowList,
+            RuleToolKindDto::NoCaching => Self::NoCaching,
+            RuleToolKindDto::DnsSpoofing => Self::DnsSpoofing,
+            RuleToolKindDto::Mirror => Self::Mirror,
+            RuleToolKindDto::ReverseProxies => Self::ReverseProxies,
+            RuleToolKindDto::ClientCertificates => Self::ClientCertificates,
         }
     }
 }
@@ -987,6 +1006,18 @@ pub struct RuleSetDto {
     pub throttle: ThrottleConfigDto,
     pub scripts_enabled: bool,
     pub scripts: Vec<ScriptRuleDto>,
+    pub block_list_enabled: bool,
+    pub block_list: Vec<BlockListRuleDto>,
+    pub allow_list_enabled: bool,
+    pub allow_list_action: BlockActionDto,
+    pub allow_list: Vec<AllowListRuleDto>,
+    pub no_caching: NoCachingConfigDto,
+    pub dns_spoofing: DnsSpoofingConfigDto,
+    pub mirror: MirrorConfigDto,
+    pub reverse_proxies_enabled: bool,
+    pub reverse_proxies: Vec<ReverseProxyRuleDto>,
+    pub client_certificates_enabled: bool,
+    pub client_certificates: Vec<ClientCertRuleDto>,
 }
 
 impl From<RuleSetConfig> for RuleSetDto {
@@ -1005,6 +1036,18 @@ impl From<RuleSetConfig> for RuleSetDto {
             throttle: c.throttle.into(),
             scripts_enabled: c.scripts_enabled,
             scripts: c.scripts.into_iter().map(Into::into).collect(),
+            block_list_enabled: c.block_list_enabled,
+            block_list: c.block_list.into_iter().map(Into::into).collect(),
+            allow_list_enabled: c.allow_list_enabled,
+            allow_list_action: c.allow_list_action.into(),
+            allow_list: c.allow_list.into_iter().map(Into::into).collect(),
+            no_caching: c.no_caching.into(),
+            dns_spoofing: c.dns_spoofing.into(),
+            mirror: c.mirror.into(),
+            reverse_proxies_enabled: c.reverse_proxies_enabled,
+            reverse_proxies: c.reverse_proxies.into_iter().map(Into::into).collect(),
+            client_certificates_enabled: c.client_certificates_enabled,
+            client_certificates: c.client_certificates.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1020,6 +1063,12 @@ pub struct RuleTestResultDto {
     pub rewrite_applied: bool,
     pub resulting_url: String,
     pub resulting_headers: Vec<HeaderPairDto>,
+    pub blocked_by_rule_id: Option<String>,
+    pub allow_list_blocked: bool,
+    pub no_caching_applied: bool,
+    pub dns_spoofed_target: Option<String>,
+    pub mirror_matched: bool,
+    pub client_cert_rule_id: Option<String>,
 }
 
 impl From<RuleTestResult> for RuleTestResultDto {
@@ -1037,6 +1086,12 @@ impl From<RuleTestResult> for RuleTestResultDto {
             rewrite_applied: r.rewrite_applied,
             resulting_url: r.resulting_url,
             resulting_headers: r.resulting_headers.into_iter().map(Into::into).collect(),
+            blocked_by_rule_id: r.blocked_by_rule_id,
+            allow_list_blocked: r.allow_list_blocked,
+            no_caching_applied: r.no_caching_applied,
+            dns_spoofed_target: r.dns_spoofed_target,
+            mirror_matched: r.mirror_matched,
+            client_cert_rule_id: r.client_cert_rule_id,
         }
     }
 }
@@ -1052,6 +1107,13 @@ pub struct RuleImportReportDto {
     pub rewrite_actions_imported: u32,
     pub breakpoints_imported: u32,
     pub throttle_hosts_imported: u32,
+    pub block_list_imported: u32,
+    pub allow_list_imported: u32,
+    pub dns_spoofing_imported: u32,
+    pub no_caching_imported: u32,
+    pub mirror_imported: u32,
+    pub reverse_proxies_imported: u32,
+    pub client_certs_imported: u32,
     pub warnings: Vec<String>,
 }
 
@@ -1066,6 +1128,13 @@ impl From<CharlesImportReport> for RuleImportReportDto {
             rewrite_actions_imported: r.rewrite_actions_imported as u32,
             breakpoints_imported: r.breakpoints_imported as u32,
             throttle_hosts_imported: r.throttle_hosts_imported as u32,
+            block_list_imported: r.block_list_imported as u32,
+            allow_list_imported: r.allow_list_imported as u32,
+            dns_spoofing_imported: r.dns_spoofing_imported as u32,
+            no_caching_imported: r.no_caching_imported as u32,
+            mirror_imported: r.mirror_imported as u32,
+            reverse_proxies_imported: r.reverse_proxies_imported as u32,
+            client_certs_imported: r.client_certs_imported as u32,
             warnings: r.warnings,
         }
     }
@@ -2190,6 +2259,710 @@ impl From<LanPairingInfo> for LanPairingStatusDto {
             ssl_pem_url: info.ssl_pem_url,
             ios_mobileconfig_url: info.ios_mobileconfig_url,
             sha256_fingerprint: info.sha256_fingerprint,
+        }
+    }
+}
+
+// =========================================================================
+// v0.2B DTOs (Charles Classic Tools, Reverse Proxies, mTLS, Structured Body)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BlockActionDto {
+    RejectStatus {
+        #[serde(rename = "statusCode")]
+        status_code: u16,
+        message: String,
+    },
+    CloseConnection,
+}
+
+impl From<BlockAction> for BlockActionDto {
+    fn from(a: BlockAction) -> Self {
+        match a {
+            BlockAction::RejectStatus {
+                status_code,
+                message,
+            } => Self::RejectStatus {
+                status_code,
+                message,
+            },
+            BlockAction::CloseConnection => Self::CloseConnection,
+        }
+    }
+}
+
+impl From<BlockActionDto> for BlockAction {
+    fn from(a: BlockActionDto) -> Self {
+        match a {
+            BlockActionDto::RejectStatus {
+                status_code,
+                message,
+            } => Self::RejectStatus {
+                status_code: if status_code == 0 { 403 } else { status_code },
+                message,
+            },
+            BlockActionDto::CloseConnection => Self::CloseConnection,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockListRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: RuleMatcherDto,
+    pub action: BlockActionDto,
+}
+
+impl From<BlockListRule> for BlockListRuleDto {
+    fn from(r: BlockListRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            action: r.action.into(),
+        }
+    }
+}
+
+impl From<BlockListRuleDto> for BlockListRule {
+    fn from(r: BlockListRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+            action: r.action.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowListRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: RuleMatcherDto,
+}
+
+impl From<AllowListRule> for AllowListRuleDto {
+    fn from(r: AllowListRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+        }
+    }
+}
+
+impl From<AllowListRuleDto> for AllowListRule {
+    fn from(r: AllowListRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowListSettingsDto {
+    pub enabled: bool,
+    pub action: BlockActionDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NoCachingConfigDto {
+    pub enabled: bool,
+    pub only_selected_hosts: bool,
+    pub selected_hosts: Vec<HostPortPatternDto>,
+}
+
+impl From<NoCachingConfig> for NoCachingConfigDto {
+    fn from(c: NoCachingConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            only_selected_hosts: c.only_selected_hosts,
+            selected_hosts: c.selected_hosts.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<NoCachingConfigDto> for NoCachingConfig {
+    fn from(c: NoCachingConfigDto) -> Self {
+        Self {
+            enabled: c.enabled,
+            only_selected_hosts: c.only_selected_hosts,
+            selected_hosts: c.selected_hosts.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsSpoofRuleDto {
+    pub id: String,
+    pub enabled: bool,
+    pub host: String,
+    pub address: String,
+}
+
+impl From<DnsSpoofRule> for DnsSpoofRuleDto {
+    fn from(r: DnsSpoofRule) -> Self {
+        Self {
+            id: r.id,
+            enabled: r.enabled,
+            host: r.host,
+            address: r.address,
+        }
+    }
+}
+
+impl From<DnsSpoofRuleDto> for DnsSpoofRule {
+    fn from(r: DnsSpoofRuleDto) -> Self {
+        Self {
+            id: r.id,
+            enabled: r.enabled,
+            host: r.host,
+            address: r.address,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsSpoofingConfigDto {
+    pub enabled: bool,
+    pub rules: Vec<DnsSpoofRuleDto>,
+}
+
+impl From<DnsSpoofingConfig> for DnsSpoofingConfigDto {
+    fn from(c: DnsSpoofingConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            rules: c.rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<DnsSpoofingConfigDto> for DnsSpoofingConfig {
+    fn from(c: DnsSpoofingConfigDto) -> Self {
+        Self {
+            enabled: c.enabled,
+            rules: c.rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: RuleMatcherDto,
+}
+
+impl From<MirrorRule> for MirrorRuleDto {
+    fn from(r: MirrorRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+        }
+    }
+}
+
+impl From<MirrorRuleDto> for MirrorRule {
+    fn from(r: MirrorRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            matcher: r.matcher.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorConfigDto {
+    pub enabled: bool,
+    pub output_dir: Option<String>,
+    pub only_selected_locations: bool,
+    pub rules: Vec<MirrorRuleDto>,
+    pub max_file_bytes: u64,
+}
+
+impl From<MirrorConfig> for MirrorConfigDto {
+    fn from(c: MirrorConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            output_dir: c.output_dir.map(|p| p.display().to_string()),
+            only_selected_locations: c.only_selected_locations,
+            rules: c.rules.into_iter().map(Into::into).collect(),
+            max_file_bytes: c.max_file_bytes,
+        }
+    }
+}
+
+impl From<MirrorConfigDto> for MirrorConfig {
+    fn from(c: MirrorConfigDto) -> Self {
+        Self {
+            enabled: c.enabled,
+            output_dir: c
+                .output_dir
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from),
+            only_selected_locations: c.only_selected_locations,
+            rules: c.rules.into_iter().map(Into::into).collect(),
+            max_file_bytes: c.max_file_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverseProxyRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub local_port: u16,
+    pub remote_scheme: String,
+    pub remote_host: String,
+    pub remote_port: u16,
+    pub preserve_host: bool,
+}
+
+impl From<ReverseProxyRule> for ReverseProxyRuleDto {
+    fn from(r: ReverseProxyRule) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            local_port: r.local_port,
+            remote_scheme: r.remote_scheme,
+            remote_host: r.remote_host,
+            remote_port: r.remote_port,
+            preserve_host: r.preserve_host,
+        }
+    }
+}
+
+impl From<ReverseProxyRuleDto> for ReverseProxyRule {
+    fn from(r: ReverseProxyRuleDto) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            local_port: r.local_port,
+            remote_scheme: r.remote_scheme,
+            remote_host: r.remote_host,
+            remote_port: r.remote_port,
+            preserve_host: r.preserve_host,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverseProxyStatusDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub local_port: u16,
+    pub bound_addr: Option<String>,
+    pub remote_scheme: String,
+    pub remote_host: String,
+    pub remote_port: u16,
+    pub preserve_host: bool,
+    pub error: Option<String>,
+}
+
+impl From<ReverseProxyStatus> for ReverseProxyStatusDto {
+    fn from(s: ReverseProxyStatus) -> Self {
+        Self {
+            id: s.id,
+            name: s.name,
+            enabled: s.enabled,
+            local_port: s.local_port,
+            bound_addr: s.bound_addr,
+            remote_scheme: s.remote_scheme,
+            remote_host: s.remote_host,
+            remote_port: s.remote_port,
+            preserve_host: s.preserve_host,
+            error: s.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCertRuleDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub host: String,
+    pub port: Option<u16>,
+    pub cert_path: Option<String>,
+    pub key_path: Option<String>,
+    pub cert_pem: Option<String>,
+    /// Write-only input field. Outbound responses ALWAYS set this to `None`.
+    pub key_pem: Option<String>,
+    pub has_key_pem: bool,
+}
+
+impl From<ClientCertRule> for ClientCertRuleDto {
+    fn from(r: ClientCertRule) -> Self {
+        let has_key_pem = r.key_pem.as_deref().is_some_and(|s| !s.trim().is_empty());
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            host: r.host,
+            port: r.port,
+            cert_path: r.cert_path.map(|p| p.display().to_string()),
+            key_path: r.key_path.map(|p| p.display().to_string()),
+            cert_pem: r.cert_pem,
+            key_pem: None,
+            has_key_pem,
+        }
+    }
+}
+
+impl From<ClientCertRuleDto> for ClientCertRule {
+    fn from(r: ClientCertRuleDto) -> Self {
+        let key_pem = r.key_pem.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.starts_with("[REDACTED:") {
+                None
+            } else {
+                Some(s)
+            }
+        });
+        Self {
+            id: r.id,
+            name: r.name,
+            enabled: r.enabled,
+            host: r.host,
+            port: r.port,
+            cert_path: r
+                .cert_path
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from),
+            key_path: r
+                .key_path
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from),
+            cert_pem: r.cert_pem.filter(|s| !s.trim().is_empty()),
+            key_pem,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "ruleKind", rename_all = "camelCase")]
+pub enum RuleEntryDto {
+    SslInclude { location: HostPortPatternDto },
+    SslExclude { location: HostPortPatternDto },
+    MapLocal(MapLocalRuleDto),
+    MapRemote(MapRemoteRuleDto),
+    Rewrite(RewriteRuleDto),
+    Breakpoint(BreakpointRuleDto),
+    Throttle(ThrottleRuleDto),
+    ThrottleSettings(ThrottleConfigDto),
+    Script(ScriptRuleDto),
+    BlockList(BlockListRuleDto),
+    AllowList(AllowListRuleDto),
+    AllowListSettings(AllowListSettingsDto),
+    NoCachingSettings(NoCachingConfigDto),
+    DnsSpoof(DnsSpoofRuleDto),
+    DnsSpoofingSettings(DnsSpoofingConfigDto),
+    Mirror(MirrorRuleDto),
+    MirrorSettings(MirrorConfigDto),
+    ReverseProxy(ReverseProxyRuleDto),
+    ClientCert(ClientCertRuleDto),
+}
+
+impl From<RuleEntryDto> for RuleEntry {
+    fn from(entry: RuleEntryDto) -> Self {
+        match entry {
+            RuleEntryDto::SslInclude { location } => Self::SslInclude {
+                location: location.into(),
+            },
+            RuleEntryDto::SslExclude { location } => Self::SslExclude {
+                location: location.into(),
+            },
+            RuleEntryDto::MapLocal(r) => Self::MapLocal(r.into()),
+            RuleEntryDto::MapRemote(r) => Self::MapRemote(r.into()),
+            RuleEntryDto::Rewrite(r) => Self::Rewrite(r.into()),
+            RuleEntryDto::Breakpoint(r) => Self::Breakpoint(r.into()),
+            RuleEntryDto::Throttle(r) => Self::Throttle(r.into()),
+            RuleEntryDto::ThrottleSettings(c) => Self::ThrottleSettings(c.into()),
+            RuleEntryDto::Script(r) => Self::Script(r.into()),
+            RuleEntryDto::BlockList(r) => Self::BlockList(r.into()),
+            RuleEntryDto::AllowList(r) => Self::AllowList(r.into()),
+            RuleEntryDto::AllowListSettings(s) => Self::AllowListSettings {
+                enabled: s.enabled,
+                action: s.action.into(),
+            },
+            RuleEntryDto::NoCachingSettings(c) => Self::NoCachingSettings(c.into()),
+            RuleEntryDto::DnsSpoof(r) => Self::DnsSpoof(r.into()),
+            RuleEntryDto::DnsSpoofingSettings(c) => Self::DnsSpoofingSettings(c.into()),
+            RuleEntryDto::Mirror(r) => Self::Mirror(r.into()),
+            RuleEntryDto::MirrorSettings(c) => Self::MirrorSettings(c.into()),
+            RuleEntryDto::ReverseProxy(r) => Self::ReverseProxy(r.into()),
+            RuleEntryDto::ClientCert(r) => Self::ClientCert(r.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyPartDto {
+    Request,
+    Response,
+}
+
+impl From<BodyPartDto> for BodyPart {
+    fn from(p: BodyPartDto) -> Self {
+        match p {
+            BodyPartDto::Request => Self::Request,
+            BodyPartDto::Response => Self::Response,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormFieldDto {
+    pub name: String,
+    pub value: String,
+}
+
+impl From<FormField> for FormFieldDto {
+    fn from(f: FormField) -> Self {
+        Self {
+            name: f.name,
+            value: f.value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormUrlEncodedPayloadDto {
+    pub fields: Vec<FormFieldDto>,
+}
+
+impl From<FormUrlEncodedPayload> for FormUrlEncodedPayloadDto {
+    fn from(p: FormUrlEncodedPayload) -> Self {
+        Self {
+            fields: p.fields.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartPartDto {
+    pub name: Option<String>,
+    pub filename: Option<String>,
+    pub content_type: Option<String>,
+    pub headers: Vec<FormFieldDto>,
+    pub byte_size: u64,
+    pub is_binary: bool,
+    pub preview: String,
+    pub preview_truncated: bool,
+}
+
+impl From<MultipartPartInfo> for MultipartPartDto {
+    fn from(p: MultipartPartInfo) -> Self {
+        Self {
+            name: p.name,
+            filename: p.filename,
+            content_type: p.content_type,
+            headers: p.headers.into_iter().map(Into::into).collect(),
+            byte_size: p.byte_size,
+            is_binary: p.is_binary,
+            preview: p.preview,
+            preview_truncated: p.preview_truncated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartFormPayloadDto {
+    pub boundary: String,
+    pub parts: Vec<MultipartPartDto>,
+    pub truncated_parts: bool,
+}
+
+impl From<MultipartFormPayload> for MultipartFormPayloadDto {
+    fn from(p: MultipartFormPayload) -> Self {
+        Self {
+            boundary: p.boundary,
+            parts: p.parts.into_iter().map(Into::into).collect(),
+            truncated_parts: p.truncated_parts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphQlOperationDto {
+    pub operation_type: Option<String>,
+    pub operation_name: Option<String>,
+    pub query: String,
+    pub variables_json: Option<String>,
+    pub extensions_json: Option<String>,
+}
+
+impl From<GraphQlOperation> for GraphQlOperationDto {
+    fn from(op: GraphQlOperation) -> Self {
+        Self {
+            operation_type: op.operation_type,
+            operation_name: op.operation_name,
+            query: op.query,
+            variables_json: op
+                .variables
+                .map(|v| serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+            extensions_json: op
+                .extensions
+                .map(|v| serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphQlPayloadDto {
+    pub is_batch: bool,
+    pub operation_type: Option<String>,
+    pub operation_name: Option<String>,
+    pub query: String,
+    pub variables_json: Option<String>,
+    pub batch_items: Vec<GraphQlOperationDto>,
+}
+
+impl From<GraphQlPayload> for GraphQlPayloadDto {
+    fn from(p: GraphQlPayload) -> Self {
+        Self {
+            is_batch: p.is_batch,
+            operation_type: p.operation_type,
+            operation_name: p.operation_name,
+            query: p.query,
+            variables_json: p
+                .variables
+                .map(|v| serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+            batch_items: p.batch_items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePackPayloadDto {
+    pub decoded_json: String,
+    pub input_bytes: u64,
+    pub element_count: u64,
+}
+
+impl From<MessagePackPayload> for MessagePackPayloadDto {
+    fn from(p: MessagePackPayload) -> Self {
+        let decoded_json = serde_json::to_string_pretty(&p.decoded_json)
+            .unwrap_or_else(|_| p.decoded_json.to_string());
+        Self {
+            decoded_json,
+            input_bytes: p.input_bytes,
+            element_count: p.element_count as u64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonBodyPayloadDto {
+    pub json_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlainTextPayloadDto {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryBodyPayloadDto {
+    pub byte_size: u64,
+    pub preview_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StructuredBodyKindDto {
+    FormUrlEncoded(FormUrlEncodedPayloadDto),
+    MultipartForm(MultipartFormPayloadDto),
+    GraphQl(GraphQlPayloadDto),
+    MessagePack(MessagePackPayloadDto),
+    Json(JsonBodyPayloadDto),
+    PlainText(PlainTextPayloadDto),
+    Binary(BinaryBodyPayloadDto),
+}
+
+impl From<StructuredBodyKind> for StructuredBodyKindDto {
+    fn from(k: StructuredBodyKind) -> Self {
+        match k {
+            StructuredBodyKind::FormUrlEncoded(p) => Self::FormUrlEncoded(p.into()),
+            StructuredBodyKind::MultipartForm(p) => Self::MultipartForm(p.into()),
+            StructuredBodyKind::GraphQl(p) => Self::GraphQl(p.into()),
+            StructuredBodyKind::MessagePack(p) => Self::MessagePack(p.into()),
+            StructuredBodyKind::Json { value } => Self::Json(JsonBodyPayloadDto {
+                json_text: serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()),
+            }),
+            StructuredBodyKind::PlainText { text } => Self::PlainText(PlainTextPayloadDto { text }),
+            StructuredBodyKind::Binary {
+                byte_size,
+                preview_hex,
+            } => Self::Binary(BinaryBodyPayloadDto {
+                byte_size,
+                preview_hex,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredBodyInspectionDto {
+    pub content_type: Option<String>,
+    pub raw_size: u64,
+    pub captured_size: u64,
+    pub truncated: bool,
+    pub body: StructuredBodyKindDto,
+}
+
+impl From<StructuredBodyInspection> for StructuredBodyInspectionDto {
+    fn from(i: StructuredBodyInspection) -> Self {
+        Self {
+            content_type: i.content_type,
+            raw_size: i.raw_size,
+            captured_size: i.captured_size,
+            truncated: i.truncated,
+            body: i.body.into(),
         }
     }
 }

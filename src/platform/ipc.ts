@@ -5,6 +5,7 @@ import {
   events,
   type AiPromptDiffDto,
   type AiTraceDetailDto,
+  type BodyPartDto,
   type BreakpointEditDto,
   type BreakpointPendingListDto,
   type BreakpointRuleDto,
@@ -25,7 +26,9 @@ import {
   type ProtoWorkspaceDto,
   type RepeatAdvancedReqDto,
   type RepeatSummaryDto,
+  type ReverseProxyStatusDto,
   type RewriteRuleDto,
+  type RuleEntryDto,
   type RuleImportReportDto,
   type RuleSetDto,
   type RuleTestResultDto,
@@ -37,6 +40,7 @@ import {
   type SessionImportReportDto,
   type SslProxyingConfigDto,
   type StreamFramePageDto,
+  type StructuredBodyInspectionDto,
   type SystemProxyStatusDto,
   type ThrottleConfigDto,
   type ViewportQueryDto,
@@ -266,6 +270,22 @@ export const ipc = {
       : sharedMockHost.upsertBreakpoint(rule),
   rulesUpsertScript: async (rule: ScriptRuleDto): Promise<ScriptRuleDto> =>
     isTauriRuntime() ? unwrap(commands.rulesUpsertScript(rule)) : sharedMockHost.upsertScript(rule),
+  rulesUpsertEntry: async (entry: RuleEntryDto): Promise<RuleSetDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.rulesUpsertEntry(entry))
+      : sharedMockHost.upsertRuleEntry(entry),
+  reverseProxyStatuses: async (): Promise<ReverseProxyStatusDto[]> =>
+    isTauriRuntime()
+      ? unwrap(commands.reverseProxyStatuses())
+      : sharedMockHost.getReverseProxyStatuses(),
+  inspectStructuredBody: async (
+    flowId: number,
+    part: BodyPartDto,
+    redactedPreview: boolean,
+  ): Promise<StructuredBodyInspectionDto> =>
+    isTauriRuntime()
+      ? unwrap(commands.inspectStructuredBody(flowId, part, redactedPreview))
+      : sharedMockHost.inspectStructuredBody(flowId, part, redactedPreview),
   throttleGet: async (): Promise<ThrottleConfigDto> =>
     isTauriRuntime() ? unwrap(commands.throttleGet()) : sharedMockHost.getThrottle(),
   throttleUpdate: async (config: ThrottleConfigDto): Promise<ThrottleConfigDto> =>

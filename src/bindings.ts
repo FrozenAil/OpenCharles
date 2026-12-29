@@ -31,6 +31,7 @@ export const commands = {
 	ruleBadge: string | null,
 } | null, IpcError>(__TAURI_INVOKE("flow_get_detail", { flowId, redactedPreview })),
 	flowSearchFts: (query: string, limit: number) => typedError<number[], IpcError>(__TAURI_INVOKE("flow_search_fts", { query, limit })),
+	inspectStructuredBody: (flowId: number, part: BodyPartDto, redactedPreview: boolean) => typedError<StructuredBodyInspectionDto, IpcError>(__TAURI_INVOKE("inspect_structured_body", { flowId, part, redactedPreview })),
 	cancelRequest: (requestId: number) => typedError<null, IpcError>(__TAURI_INVOKE("cancel_request", { requestId })),
 	systemProxySet: (enabled: boolean) => typedError<SystemProxyStatusDto, IpcError>(__TAURI_INVOKE("system_proxy_set", { enabled })),
 	upstreamProxySet: (url: string | null) => typedError<HostStatusDto, IpcError>(__TAURI_INVOKE("upstream_proxy_set", { url })),
@@ -50,6 +51,8 @@ export const commands = {
 	rulesUpsertRewrite: (rule: RewriteRuleDto) => typedError<RewriteRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_rewrite", { rule })),
 	rulesUpsertBreakpoint: (rule: BreakpointRuleDto) => typedError<BreakpointRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_breakpoint", { rule })),
 	rulesUpsertScript: (rule: ScriptRuleDto) => typedError<ScriptRuleDto, IpcError>(__TAURI_INVOKE("rules_upsert_script", { rule })),
+	rulesUpsertEntry: (entry: RuleEntryDto) => typedError<RuleSetDto, IpcError>(__TAURI_INVOKE("rules_upsert_entry", { entry })),
+	reverseProxyStatuses: () => typedError<ReverseProxyStatusDto[], IpcError>(__TAURI_INVOKE("reverse_proxy_statuses")),
 	throttleGet: () => typedError<ThrottleConfigDto, IpcError>(__TAURI_INVOKE("throttle_get")),
 	throttleUpdate: (config: ThrottleConfigDto) => typedError<ThrottleConfigDto, IpcError>(__TAURI_INVOKE("throttle_update", { config })),
 	rulesDelete: (tool: RuleToolKindDto, ruleId: string) => typedError<null, IpcError>(__TAURI_INVOKE("rules_delete", { tool, ruleId })),
@@ -173,6 +176,23 @@ export type AiTraceDetailDto = {
 	estimatedCostUsd: number | null,
 };
 
+export type AllowListRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	matcher: RuleMatcherDto,
+};
+
+export type AllowListSettingsDto = {
+	enabled: boolean,
+	action: BlockActionDto,
+};
+
+export type BinaryBodyPayloadDto = {
+	byteSize: number,
+	previewHex: string,
+};
+
 export type BlobHandleDto = {
 	hashHex: string,
 	rawSize: number,
@@ -181,6 +201,18 @@ export type BlobHandleDto = {
 	truncated: boolean,
 	isInline: boolean,
 };
+
+export type BlockActionDto = { kind: "rejectStatus"; statusCode: number; message: string } | { kind: "closeConnection" };
+
+export type BlockListRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	matcher: RuleMatcherDto,
+	action: BlockActionDto,
+};
+
+export type BodyPartDto = "request" | "response";
 
 export type BreakpointBodyModeDto = { mode: "fullEditable" } | { mode: "streamingHeadersOnly" } | { mode: "oversizeHeadersOnly"; declared_bytes: number } | { mode: "prefixReadOnlyHeadersEditable"; prefix_bytes: number };
 
@@ -229,6 +261,20 @@ export type CaTrustStatusDto = {
 	note: string,
 };
 
+export type ClientCertRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	host: string,
+	port: number | null,
+	certPath: string | null,
+	keyPath: string | null,
+	certPem: string | null,
+	/**  Write-only input field. Outbound responses ALWAYS set this to `None`. */
+	keyPem: string | null,
+	hasKeyPem: boolean,
+};
+
 export type ComposeDraftDto = {
 	method: string,
 	url: string,
@@ -246,6 +292,18 @@ export type ConnectEndStreamDto = {
 	errorCode: string | null,
 	errorMessage: string | null,
 	metadataJson: string,
+};
+
+export type DnsSpoofRuleDto = {
+	id: string,
+	enabled: boolean,
+	host: string,
+	address: string,
+};
+
+export type DnsSpoofingConfigDto = {
+	enabled: boolean,
+	rules: DnsSpoofRuleDto[],
 };
 
 export type FlowDetailDto = {
@@ -291,6 +349,32 @@ export type FlowSummaryDto = {
 	ruleBadge: string | null,
 	processName: string | null,
 	error: string | null,
+};
+
+export type FormFieldDto = {
+	name: string,
+	value: string,
+};
+
+export type FormUrlEncodedPayloadDto = {
+	fields: FormFieldDto[],
+};
+
+export type GraphQlOperationDto = {
+	operationType: string | null,
+	operationName: string | null,
+	query: string,
+	variablesJson: string | null,
+	extensionsJson: string | null,
+};
+
+export type GraphQlPayloadDto = {
+	isBatch: boolean,
+	operationType: string | null,
+	operationName: string | null,
+	query: string,
+	variablesJson: string | null,
+	batchItems: GraphQlOperationDto[],
 };
 
 export type GrpcFlowInspectionDto = {
@@ -351,6 +435,7 @@ export type HostStatusDto = {
 	recording: boolean,
 	allowLan: boolean,
 	upstreamProxyUrl: string | null,
+	upstreamProxyRedacted: string | null,
 	detectedSystemProxy: string | null,
 	systemProxyEnabled: boolean,
 	systemProxyMode: string,
@@ -386,6 +471,10 @@ export type IpcError = {
 };
 
 export type IpcErrorKind = "config" | "cert" | "tls" | "proxy" | "storage" | "protocol" | "invalidInput" | "cancelled" | "io";
+
+export type JsonBodyPayloadDto = {
+	jsonText: string,
+};
 
 export type LanPairingStatusDto = {
 	allowLan: boolean,
@@ -439,6 +528,50 @@ export type McpStatusDto = {
 	redactionEnforced: boolean,
 };
 
+export type MessagePackPayloadDto = {
+	decodedJson: string,
+	inputBytes: number,
+	elementCount: number,
+};
+
+export type MirrorConfigDto = {
+	enabled: boolean,
+	outputDir: string | null,
+	onlySelectedLocations: boolean,
+	rules: MirrorRuleDto[],
+	maxFileBytes: number,
+};
+
+export type MirrorRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	matcher: RuleMatcherDto,
+};
+
+export type MultipartFormPayloadDto = {
+	boundary: string,
+	parts: MultipartPartDto[],
+	truncatedParts: boolean,
+};
+
+export type MultipartPartDto = {
+	name: string | null,
+	filename: string | null,
+	contentType: string | null,
+	headers: FormFieldDto[],
+	byteSize: number,
+	isBinary: boolean,
+	preview: string,
+	previewTruncated: boolean,
+};
+
+export type NoCachingConfigDto = {
+	enabled: boolean,
+	onlySelectedHosts: boolean,
+	selectedHosts: HostPortPatternDto[],
+};
+
 export type OchEvent = { type: "hostStatusChanged"; status: HostStatusDto } | { type: "sslPinningBypassed"; host: string; reason: string } | { type: "watchdogRecoveredProxy"; restored: boolean } | { type: "rulesChanged"; active_count: number };
 
 export type PendingBreakpointDto = {
@@ -469,6 +602,10 @@ export type PinnedHostDto = {
 	pinned: boolean,
 	pinnedAtMs: number | null,
 	lastError: string,
+};
+
+export type PlainTextPayloadDto = {
+	text: string,
 };
 
 export type ProcessInfoDto = {
@@ -504,6 +641,30 @@ export type RepeatSummaryDto = {
 	avgDurationMs: number | null,
 };
 
+export type ReverseProxyRuleDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	localPort: number,
+	remoteScheme: string,
+	remoteHost: string,
+	remotePort: number,
+	preserveHost: boolean,
+};
+
+export type ReverseProxyStatusDto = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	localPort: number,
+	boundAddr: string | null,
+	remoteScheme: string,
+	remoteHost: string,
+	remotePort: number,
+	preserveHost: boolean,
+	error: string | null,
+};
+
 export type RewriteActionDto = {
 	phase: RewritePhaseDto,
 	enabled: boolean,
@@ -522,6 +683,42 @@ export type RewriteRuleDto = {
 	actions: RewriteActionDto[],
 };
 
+export type RuleEntryDto = { ruleKind: "sslInclude"; location: HostPortPatternDto } | { ruleKind: "sslExclude"; location: HostPortPatternDto } | {
+	ruleKind: "mapLocal",
+} & MapLocalRuleDto | {
+	ruleKind: "mapRemote",
+} & MapRemoteRuleDto | {
+	ruleKind: "rewrite",
+} & RewriteRuleDto | {
+	ruleKind: "breakpoint",
+} & BreakpointRuleDto | {
+	ruleKind: "throttle",
+} & ThrottleRuleDto | {
+	ruleKind: "throttleSettings",
+} & ThrottleConfigDto | {
+	ruleKind: "script",
+} & ScriptRuleDto | {
+	ruleKind: "blockList",
+} & BlockListRuleDto | {
+	ruleKind: "allowList",
+} & AllowListRuleDto | {
+	ruleKind: "allowListSettings",
+} & AllowListSettingsDto | {
+	ruleKind: "noCachingSettings",
+} & NoCachingConfigDto | {
+	ruleKind: "dnsSpoof",
+} & DnsSpoofRuleDto | {
+	ruleKind: "dnsSpoofingSettings",
+} & DnsSpoofingConfigDto | {
+	ruleKind: "mirror",
+} & MirrorRuleDto | {
+	ruleKind: "mirrorSettings",
+} & MirrorConfigDto | {
+	ruleKind: "reverseProxy",
+} & ReverseProxyRuleDto | {
+	ruleKind: "clientCert",
+} & ClientCertRuleDto;
+
 export type RuleImportReportDto = {
 	sslIncludesImported: number,
 	sslExcludesImported: number,
@@ -531,6 +728,13 @@ export type RuleImportReportDto = {
 	rewriteActionsImported: number,
 	breakpointsImported: number,
 	throttleHostsImported: number,
+	blockListImported: number,
+	allowListImported: number,
+	dnsSpoofingImported: number,
+	noCachingImported: number,
+	mirrorImported: number,
+	reverseProxiesImported: number,
+	clientCertsImported: number,
 	warnings: string[],
 };
 
@@ -561,6 +765,18 @@ export type RuleSetDto = {
 	throttle: ThrottleConfigDto,
 	scriptsEnabled: boolean,
 	scripts: ScriptRuleDto[],
+	blockListEnabled: boolean,
+	blockList: BlockListRuleDto[],
+	allowListEnabled: boolean,
+	allowListAction: BlockActionDto,
+	allowList: AllowListRuleDto[],
+	noCaching: NoCachingConfigDto,
+	dnsSpoofing: DnsSpoofingConfigDto,
+	mirror: MirrorConfigDto,
+	reverseProxiesEnabled: boolean,
+	reverseProxies: ReverseProxyRuleDto[],
+	clientCertificatesEnabled: boolean,
+	clientCertificates: ClientCertRuleDto[],
 };
 
 export type RuleTestResultDto = {
@@ -572,9 +788,15 @@ export type RuleTestResultDto = {
 	rewriteApplied: boolean,
 	resultingUrl: string,
 	resultingHeaders: HeaderPairDto[],
+	blockedByRuleId: string | null,
+	allowListBlocked: boolean,
+	noCachingApplied: boolean,
+	dnsSpoofedTarget: string | null,
+	mirrorMatched: boolean,
+	clientCertRuleId: string | null,
 };
 
-export type RuleToolKindDto = "mapLocal" | "mapRemote" | "rewrite" | "breakpoints" | "throttle" | "scripts";
+export type RuleToolKindDto = "mapLocal" | "mapRemote" | "rewrite" | "breakpoints" | "throttle" | "scripts" | "blockList" | "allowList" | "noCaching" | "dnsSpoofing" | "mirror" | "reverseProxies" | "clientCertificates";
 
 export type ScriptLogEntryDto = {
 	ruleId: string,
@@ -651,6 +873,30 @@ export type StreamFramePageDto = {
 	offset: number,
 	frames: StreamFrameDto[],
 };
+
+export type StructuredBodyInspectionDto = {
+	contentType: string | null,
+	rawSize: number,
+	capturedSize: number,
+	truncated: boolean,
+	body: StructuredBodyKindDto,
+};
+
+export type StructuredBodyKindDto = {
+	kind: "form_url_encoded",
+} & FormUrlEncodedPayloadDto | {
+	kind: "multipart_form",
+} & MultipartFormPayloadDto | {
+	kind: "graph_ql",
+} & GraphQlPayloadDto | {
+	kind: "message_pack",
+} & MessagePackPayloadDto | {
+	kind: "json",
+} & JsonBodyPayloadDto | {
+	kind: "plain_text",
+} & PlainTextPayloadDto | {
+	kind: "binary",
+} & BinaryBodyPayloadDto;
 
 export type SystemProxyStatusDto = {
 	enabled: boolean,

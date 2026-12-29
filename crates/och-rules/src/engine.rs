@@ -1604,12 +1604,20 @@ impl RuleEngine {
                 }
                 id
             }
-            RuleEntry::ClientCert(rule) => {
+            RuleEntry::ClientCert(mut rule) => {
                 let id = rule.id.clone();
                 if rule.enabled {
                     cfg.client_certificates_enabled = true;
                 }
                 if let Some(pos) = cfg.client_certificates.iter().position(|r| r.id == id) {
+                    let keep_existing_key = rule.key_path.is_none()
+                        && rule.key_pem.as_deref().is_none_or(|s| {
+                            let trimmed = s.trim();
+                            trimmed.is_empty() || trimmed.starts_with("[REDACTED:")
+                        });
+                    if keep_existing_key {
+                        rule.key_pem = cfg.client_certificates[pos].key_pem.clone();
+                    }
                     cfg.client_certificates[pos] = rule;
                 } else {
                     cfg.client_certificates.push(rule);
@@ -2283,6 +2291,15 @@ fn validate_client_cert_rule(rule: &ClientCertRule) -> Result<(), OchError> {
         let lower = cp.to_string_lossy().to_ascii_lowercase();
         if lower.ends_with(".p12") || lower.ends_with(".pfx") {
             let p = cp.display();
+            return Err(OchError::config(format!(
+                "PKCS#12 (.p12/.pfx) client certificates are not supported without OpenSSL. Convert '{p}' to PEM first:\n  openssl pkcs12 -in '{p}' -clcerts -nokeys -out client-cert.pem\n  openssl pkcs12 -in '{p}' -nocerts -nodes -out client-key.pem"
+            )));
+        }
+    }
+    if let Some(ref kp) = rule.key_path {
+        let lower = kp.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".p12") || lower.ends_with(".pfx") {
+            let p = kp.display();
             return Err(OchError::config(format!(
                 "PKCS#12 (.p12/.pfx) client certificates are not supported without OpenSSL. Convert '{p}' to PEM first:\n  openssl pkcs12 -in '{p}' -clcerts -nokeys -out client-cert.pem\n  openssl pkcs12 -in '{p}' -nocerts -nodes -out client-key.pem"
             )));

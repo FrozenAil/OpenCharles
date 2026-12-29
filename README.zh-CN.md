@@ -51,14 +51,21 @@ claude mcp add opencharles -- och mcp
 
 ## 快速开始
 
-### 预编译下载（macOS Apple Silicon）
+### 预编译下载（跨平台自动化 Release）
 
-从 [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) 下载最新的 `OpenCharles-0.1.0-macos-arm64.dmg`（或 `.zip`），将 `OpenCharles.app` 拖入 `/Applications`。
+从 [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) 下载 `v0.2.0` 产物——自动化 CI 覆盖 4 大目标平台（`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`），提供桌面安装包（`.dmg` / `.app.tar.gz`、`.deb` / `.rpm` / `.AppImage`、`.exe` / `.msi`）、独立无头 CLI 归档与 `SHA256SUMS.txt`。
 
-因首版暂未做 Apple 公证（Notarization），首次启动前请先移除 Gatekeeper 隔离属性：
+当前版本采用无签名构建（`--no-sign`），macOS 首次启动前请先移除 Gatekeeper 隔离属性：
 
 ```bash
 xattr -cr /Applications/OpenCharles.app
+```
+
+校验下载完整性：
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt   # macOS
+sha256sum -c SHA256SUMS.txt        # Linux
 ```
 
 ### 从源码构建
@@ -72,7 +79,7 @@ cd OpenCharles
 # 无头 CLI 与守护进程
 cargo build --release --bin och --bin opencharlesd
 
-# 可选：macOS 桌面应用包（未签名 .app，33.28 MiB）
+# 可选：macOS 桌面应用包（未签名 .app，35.21 MiB）
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm tauri build --bundles app --no-sign
 ```
@@ -116,15 +123,16 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm dogfood:local
 
 ## 基准测试
 
-基于 commit `7cb99d7` 在本机回环环境（`127.0.0.1`，不修改系统代理）实测，原始数据见 [`perf/compare-results.json`](perf/compare-results.json) 与 [`perf/compare/latest-report.json`](perf/compare/latest-report.json)。
+在本机回环环境（`127.0.0.1`，不修改系统代理）实测。当前 **v0.2A** 快路径基准记录于 [`perf/v02a-baseline.json`](perf/v02a-baseline.json)（新工具均关闭默认快路径）；Phase 3A 含 AI SSE 重组数据见 [`perf/compare-results.json`](perf/compare-results.json)。
 
 - **测试机**：Apple M4 Pro（12 核），48 GiB RAM，`macOS 26.7.3 (25G342)`（`darwin/arm64`）
 - **工具链**：`rustc 1.100.1 (20ddd0171 2026-11-25)`，Node `v26.13.1`
 - **负载**：HTTP `5,000` 个 Keep-Alive 请求（`c=50`）、HTTPS MITM `2,000` 个请求（`c=32`）、AI SSE `50` 并发 OpenAI `text/event-stream` 响应 × `40` 分片（`5 ms` 间隔，实时执行 `SseLlmReassembler` 解析与 Token 统计）
 
-| 工具 | 状态 | 冷启动 | 空闲 RSS | HTTP 吞吐量（增加 P99） | MITM 吞吐量（增加 P99） | 峰值 RSS | 50 并发 LLM SSE 重组 |
+| 工具 / 版本 | 状态 | 冷启动 | 空闲 RSS | HTTP 吞吐量（增加 P99） | MITM 吞吐量（增加 P99） | 峰值 RSS | 50 并发 LLM SSE 重组 |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **OpenCharles** | measured | **51.39 ms** | **11.86 MB** | **78,828 req/s**（`+0.634 ms`） | **68,814 req/s**（`+0.422 ms`） | **29.47 MB** | **313.16 ms** / `28.74%` CPU / `20.8 MB` RSS（`50` traces，`2,142` events） |
+| **OpenCharles v0.2A** | measured | **26.29 ms** | **10.55 MB** | **76,778 req/s**（`+0.484 ms`） | **65,121 req/s**（`+0.548 ms`） | **30.38 MB** | — |
+| **OpenCharles v0.1 (`7cb99d7`)** | measured | **51.39 ms** | **11.86 MB** | **78,828 req/s**（`+0.634 ms`） | **68,814 req/s**（`+0.422 ms`） | **29.47 MB** | **313.16 ms** / `28.74%` CPU / `20.8 MB` RSS（`50` traces，`2,142` events） |
 | mitmdump | not installed | — | — | — | — | — | — |
 | Charles Proxy | not installed | — | — | — | — | — | — |
 | Proxyman | not installed | — | — | — | — | — | — |
@@ -135,13 +143,13 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm dogfood:local
 
 | 产物 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| `OpenCharles.app`（整包） | **33.28 MiB** | 较未裁剪的 `73.38 MiB` 缩减 `-54.64%`（`34,899,532 B`） |
-| `Contents/MacOS/opencharles-desktop` | `32.16 MiB` | Thin-LTO 裁剪桌面壳 + 内嵌 `--och-cli`（`33,727,216 B`） |
+| `OpenCharles.app`（整包） | **35.21 MiB** | 未签名 arm64 整包（`36,924,908 B`） |
+| `Contents/MacOS/opencharles-desktop` | `34.10 MiB` | Thin-LTO 裁剪桌面壳 + 内嵌 `--och-cli`（`35,752,592 B`） |
 | `Contents/MacOS/och`（`och-sidecar`） | `0.34 MiB` | 纯 `std` 零依赖 Unix `exec` 跳板（`357,760 B`） |
 | `Contents/MacOS/och-watchdog` | `0.49 MiB` | 管道绑定崩溃回滚看门狗（`512,656 B`） |
-| 独立 `target/release/och` | `19.19 MiB` | 纯无头 CLI（`20,122,096 B`） |
-| 独立 `target/release/opencharlesd` | `18.24 MiB` | 常驻无头守护进程（`19,126,448 B`） |
-| 启动入口 JS（`dist/assets/index-*.js`） | **256.35 kB**（gzip `75.26 kB`） | 严格控制在 `< 500 kB` 预算内，重型视图懒加载 |
+| 独立 `target/release/och` | `20.05 MiB` | 纯无头 CLI（`21,020,976 B`） |
+| 独立 `target/release/opencharlesd` | `19.10 MiB` | 常驻无头守护进程（`20,029,904 B`） |
+| 启动入口 JS（`dist/assets/index-*.js`） | **331.58 kB**（gzip `97.96 kB`） | 严格控制在 `< 500 kB` 预算内，重型视图懒加载 |
 
 本机复现基准测试：
 
@@ -182,6 +190,16 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm perf:compare
     </td>
   </tr>
 </table>
+
+### Charles 经典工具、任意 HTTP Diff 与细分载荷解析（`v0.2.0`）
+
+- **Block List & Allow List（黑白名单）**：严格执行 **`Block > Allow > Normal`** 优先级（Allow List 仅在启用且非空时过滤），支持 `RejectStatus`（默认 `403` + 自定义消息）与 `CloseConnection`。
+- **No Caching、DNS Spoofing、Mirror 与 Reverse Proxies**：支持全局/按 Host 禁用缓存头改写、仅覆盖 TCP 拨号地址的 DNS 欺骗（保留原始 `Host` 与 SNI）、异步非阻塞磁盘镜像（默认 32 MiB、上限 256 MiB、防路径穿越）以及动态启停本地反向代理（实时显示 `bound_addr` 或绑定报错）。
+- **纯 Rust PEM 客户端证书 (mTLS)**：按 Host 绑定 PEM 证书与只写私钥（基于 `rustls` / `aws-lc-rs`，零 OpenSSL C 依赖）；列表与 MCP 接口绝不明文回显私钥，选择 `.p12`/`.pfx` 时提供一键复制 `openssl pkcs12` 转换命令引导。
+- **单端口 SOCKS5 入站与带认证上游代理链**：首字节 `0x05` 嗅探让单端口同时支持 HTTP、HTTPS `CONNECT` 与 SOCKS5 入站；上游代理支持 `http://user:pass@host:port` 与 `socks5://user:pass@host:port`，界面仅回显脱敏 `***`。
+- **任意两条 HTTP 请求 Compare / Diff（`FlowDiffModal`）**：支持「设为对比基准 / 与基准对比」，并排展示 Status、耗时与体积差值 Δ、Headers 增删改高亮及 `@codemirror/merge` 请求体/响应体 Diff（支持脱敏开关）。
+- **细分 Body 解码 Tab**：自动识别并提供 **Form**（保留重复键与顺序）、**Multipart**（Boundary 与分片卡片）、**GraphQL**（单次/批处理高亮与 Variables JSON 树）与 **MessagePack**（有界流式解码为 JSON 树）。
+- **Charles XML 扩展导入报告**：完整解析 `<blacklist>`、`<whitelist>`、`<noCaching>`、`<dnsSpoofing>`、`<mirror>`、`<reverseProxies>` 与 `<clientCertificates>`，并展示新增计数与警告提示。
 
 ### 桌面体验与上游代理链
 
@@ -311,7 +329,7 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm e2e
 采用 [Apache License, Version 2.0](LICENSE) 开源许可。
 
 - 署名声明：[`NOTICE`](NOTICE)
-- 第三方依赖清单（901 个锁定 Cargo 与 npm 包，零 Copyleft 冲突）：[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
+- 第三方依赖清单（903 个锁定 Cargo 与 npm 包，零 Copyleft 冲突）：[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
 
 <p align="center">
   <sub>与 XK72 无任何关联。Charles 是 XK72 Ltd. 的商标。</sub>

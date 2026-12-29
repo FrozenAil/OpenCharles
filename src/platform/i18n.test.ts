@@ -51,9 +51,18 @@ describe("i18n locale detection & dictionary completeness", () => {
   it("translates action titles and categories cleanly for zh-CN and en-US", () => {
     expect(getMessages("zh-CN").toolbar.structure).toBe("结构");
     expect(getMessages("en-US").toolbar.structure).toBe("Structure");
+    expect(getMessages("zh-CN").classicTools.precedenceTitle).toContain("Block > Allow > Normal");
+    expect(getMessages("en-US").classicTools.precedenceTitle).toContain(
+      "Block List > Allow List > Normal",
+    );
+    expect(getMessages("zh-CN").flowDiff.title).toContain("Diff");
+    expect(getMessages("en-US").inspector.modeGraphql).toBe("GraphQL");
+    expect(getMessages("zh-CN").inspector.modeMsgpack).toBe("MessagePack");
     expect(translateActionTitle("capture.upstreamProxy", "Configure", "zh-CN")).toContain(
       "上游代理",
     );
+    expect(translateActionTitle("tools.blockList", "Block List", "zh-CN")).toContain("黑名单");
+    expect(translateActionTitle("flow.compareWithBaseline", "Compare", "zh-CN")).toContain("基准");
     expect(translateActionCategory("Capture", "zh-CN")).toBe("抓包");
     expect(translateActionCategory("Capture", "en-US")).toBe("Capture");
   });

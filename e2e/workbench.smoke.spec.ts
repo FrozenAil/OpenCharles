@@ -92,6 +92,8 @@ test.describe("OpenCharles Phase 2B WebKit workbench smoke", () => {
     expect(entrySizeBytes).toBeLessThan(500_000);
     for (const lazyChunk of [
       "PromptDiffModal",
+      "FlowDiffModal",
+      "ClassicToolsPanel",
       "ScriptEditorPanel",
       "BreakpointsDrawer",
       "ThrottleModal",
@@ -236,7 +238,62 @@ test.describe("OpenCharles Phase 2B WebKit workbench smoke", () => {
     const triggerAfter = await page.getByTestId("command-palette-trigger").innerText();
     expect(triggerAfter).not.toEqual(triggerBefore);
 
-    // 13. 30 Hz binary OCHV v1.1 flood with 20,000 injected flows keeps DOM rows < 150
+    // 13. v0.2B Charles Classic Tools (Block > Allow precedence, Reverse Proxy bound_addr, mTLS .p12 guide, XML report)
+    await click(page.getByTestId("rules-chip"));
+    await click(page.getByTestId("rules-tab-blockList"));
+    await expect(page.getByTestId("access-control-precedence")).toContainText(
+      "Block List > Allow List > Normal",
+    );
+    await click(page.getByTestId("rules-tab-reverseProxies"));
+    await expect(page.getByTestId("rp-bound-addr")).toContainText("127.0.0.1:18080");
+    await click(page.getByTestId("rules-tab-clientCertificates"));
+    await expect(page.getByTestId("mtls-key-masked-badge")).toBeVisible();
+    await page.getByTestId("mtls-cert-path-input").fill("/certs/legacy.p12");
+    await expect(page.getByTestId("pkcs12-conversion-guide")).toContainText("openssl pkcs12");
+    await expect(page.getByTestId("copy-pkcs12-cmd-btn")).toBeVisible();
+    await click(page.getByTestId("import-charles-xml-btn"));
+    await expect(page.getByTestId("charles-import-report")).toContainText("Block List");
+    await expect(page.getByTestId("charles-import-report")).toContainText("Client Certs");
+    await expect(page.getByTestId("charles-import-report")).toContainText("openssl pkcs12");
+    await page.keyboard.press("Escape");
+
+    // 14. v0.2B Arbitrary HTTP Flow Diff (Baseline -> Compare -> Headers & @codemirror/merge Body Diff)
+    await click(page.locator('[data-flow-id="104"]'));
+    await click(page.getByTestId("inspector-diff-baseline-btn"));
+    await expect(
+      page.locator('[data-flow-id="104"] [data-testid="diff-baseline-badge"]'),
+    ).toBeVisible();
+    await click(page.locator('[data-flow-id="108"]'));
+    await click(page.getByTestId("inspector-compare-btn"));
+    await expect(page.getByTestId("flow-diff-modal")).toBeVisible();
+    await expect(page.getByTestId("flow-diff-summary")).toContainText("200 → 502");
+    await expect(page.getByTestId("flow-diff-tab-headers")).toBeVisible();
+    await click(page.getByRole("tab", { name: "Response Body" }));
+    await expect(page.getByTestId("flow-diff-tab-res-body")).toBeVisible();
+    await expect(page.getByTestId("codemirror-merge-diff")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 15. v0.2B Structured Body Inspector tabs (Form / Multipart / GraphQL / MessagePack)
+    await click(page.locator('[data-flow-id="112"]'));
+    await click(page.getByRole("tab", { name: "Request" }));
+    await click(page.getByRole("button", { name: /Body/ }));
+    await expect(page.getByTestId("structured-form-view")).toContainText("dup #1");
+    await expect(page.getByTestId("structured-form-view")).toContainText("OpenCharles User");
+
+    await click(page.locator('[data-flow-id="113"]'));
+    await expect(page.getByTestId("structured-multipart-view")).toContainText("----OchBoundary");
+    await expect(page.getByTestId("multipart-part-card")).toHaveCount(2);
+
+    await click(page.locator('[data-flow-id="114"]'));
+    await expect(page.getByTestId("structured-graphql-view")).toContainText("UpdateOrder");
+    await expect(page.getByTestId("graphql-query-viewer")).toContainText("mutation");
+    await expect(page.getByTestId("graphql-variables-tree")).toContainText("ord-42");
+
+    await click(page.locator('[data-flow-id="115"]'));
+    await click(page.getByRole("tab", { name: "Response" }));
+    await expect(page.getByTestId("structured-msgpack-view")).toContainText("76778");
+
+    // 16. 30 Hz binary OCHV v1.1 flood with 20,000 injected flows keeps DOM rows < 150
     await page.evaluate(() => {
       const harness = (
         window as unknown as {
@@ -346,6 +403,7 @@ test.describe("OpenCharles Phase 2B WebKit workbench smoke", () => {
     });
     await click(page.getByTestId("sysproxy-chip"));
     await expect(page.getByTestId("proxy-popover")).toBeVisible();
+    await expect(page.getByTestId("inbound-protocols-badge")).toContainText("SOCKS5");
     await expect(page.getByTestId("proxy-popover")).toContainText("DryRun 安全预览模式");
     await expect(page.getByTestId("empty-capture-guide")).toBeVisible();
     await expect(page.getByTestId("empty-capture-guide")).toContainText("127.0.0.1:8888");
@@ -358,6 +416,16 @@ test.describe("OpenCharles Phase 2B WebKit workbench smoke", () => {
     await click(page.getByTestId("apply-detected-upstream-btn"));
     await expect(page.getByTestId("empty-upstream-active")).toContainText("http://127.0.0.1:7897");
     await expect(page.getByTestId("proxy-conflict-banner")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // Verify authenticated upstream proxy redacts password in UI (never echoes plaintext)
+    await click(page.getByTestId("sysproxy-chip"));
+    await page.getByTestId("upstream-proxy-input").fill("socks5://bob:s3cr3tpass@127.0.0.1:7897");
+    await click(page.getByTestId("upstream-proxy-save-btn"));
+    await expect(page.getByTestId("upstream-proxy-redacted-status")).toContainText(
+      "socks5://bob:***@127.0.0.1:7897",
+    );
+    await expect(page.getByTestId("proxy-popover")).not.toContainText("s3cr3tpass");
     await page.keyboard.press("Escape");
 
     // 4. Instant live toggle zh-CN -> en-US with localStorage persistence (zero reload)

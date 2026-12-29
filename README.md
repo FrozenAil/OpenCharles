@@ -51,14 +51,21 @@ claude mcp add opencharles -- och mcp
 
 ## Quick Start
 
-### Download (macOS Apple Silicon)
+### Download (Prebuilt Releases)
 
-Download the latest `OpenCharles-0.1.0-macos-arm64.dmg` (or `.zip`) from [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) and move `OpenCharles.app` into `/Applications`.
+Download the latest `v0.2.0` artifacts from [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) — automated CI builds cover 4 targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`), including desktop installers (`.dmg` / `.app.tar.gz`, `.deb` / `.rpm` / `.AppImage`, `.exe` / `.msi`), standalone headless CLI archives, and `SHA256SUMS.txt`.
 
-Because the initial release is not yet Apple-notarized, remove the Gatekeeper quarantine attribute before first launch:
+Because releases are currently unsigned (`--no-sign`), remove the macOS Gatekeeper quarantine attribute before first launch:
 
 ```bash
 xattr -cr /Applications/OpenCharles.app
+```
+
+Verify downloads against `SHA256SUMS.txt`:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt   # macOS
+sha256sum -c SHA256SUMS.txt        # Linux
 ```
 
 ### Build from Source
@@ -72,7 +79,7 @@ cd OpenCharles
 # Headless CLI & daemon
 cargo build --release --bin och --bin opencharlesd
 
-# Optional: desktop app bundle (macOS unsigned .app, 33.28 MiB)
+# Optional: desktop app bundle (macOS unsigned .app, 35.21 MiB)
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm tauri build --bundles app --no-sign
 ```
@@ -116,15 +123,16 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm dogfood:local
 
 ## Benchmarks
 
-Measured locally on loopback (`127.0.0.1`, system proxy untouched) from commit `7cb99d7` and recorded in [`perf/compare-results.json`](perf/compare-results.json) and [`perf/compare/latest-report.json`](perf/compare/latest-report.json).
+Measured locally on loopback (`127.0.0.1`, system proxy untouched). Current **v0.2A** fast-path baseline is recorded in [`perf/v02a-baseline.json`](perf/v02a-baseline.json) (all new v0.2 tools disabled); Phase 3A comparison data with AI SSE reassembly is in [`perf/compare-results.json`](perf/compare-results.json).
 
 - **Host**: Apple M4 Pro (12 cores), 48 GiB RAM, `macOS 26.7.3 (25G342)` (`darwin/arm64`)
 - **Toolchain**: `rustc 1.100.1 (20ddd0171 2026-11-25)`, Node `v26.13.1`
 - **Workloads**: HTTP `5,000` Keep-Alive req (`c=50`), HTTPS MITM `2,000` req (`c=32`), AI SSE `50` concurrent OpenAI `text/event-stream` responses × `40` chunks (`5 ms` cadence, live `SseLlmReassembler` parsing & token accounting)
 
-| Tool | Status | Cold Start | Idle RSS | HTTP Throughput (Added P99) | MITM Throughput (Added P99) | Peak RSS | 50c LLM SSE Reassembly |
+| Tool / Release | Status | Cold Start | Idle RSS | HTTP Throughput (Added P99) | MITM Throughput (Added P99) | Peak RSS | 50c LLM SSE Reassembly |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **OpenCharles** | measured | **51.39 ms** | **11.86 MB** | **78,828 req/s** (`+0.634 ms`) | **68,814 req/s** (`+0.422 ms`) | **29.47 MB** | **313.16 ms** / `28.74%` CPU / `20.8 MB` RSS (`50` traces, `2,142` events) |
+| **OpenCharles v0.2A** | measured | **26.29 ms** | **10.55 MB** | **76,778 req/s** (`+0.484 ms`) | **65,121 req/s** (`+0.548 ms`) | **30.38 MB** | — |
+| **OpenCharles v0.1 (`7cb99d7`)** | measured | **51.39 ms** | **11.86 MB** | **78,828 req/s** (`+0.634 ms`) | **68,814 req/s** (`+0.422 ms`) | **29.47 MB** | **313.16 ms** / `28.74%` CPU / `20.8 MB` RSS (`50` traces, `2,142` events) |
 | mitmdump | not installed | — | — | — | — | — | — |
 | Charles Proxy | not installed | — | — | — | — | — | — |
 | Proxyman | not installed | — | — | — | — | — | — |
@@ -135,13 +143,13 @@ Measured locally on loopback (`127.0.0.1`, system proxy untouched) from commit `
 
 | Artifact | Size | Notes |
 | :--- | ---: | :--- |
-| `OpenCharles.app` (total bundle) | **33.28 MiB** | `-54.64%` reduction from unstripped `73.38 MiB` (`34,899,532 B`) |
-| `Contents/MacOS/opencharles-desktop` | `32.16 MiB` | Thin-LTO stripped shell + embedded `--och-cli` (`33,727,216 B`) |
+| `OpenCharles.app` (total bundle) | **35.21 MiB** | Unsigned arm64 bundle (`36,924,908 B`) |
+| `Contents/MacOS/opencharles-desktop` | `34.10 MiB` | Thin-LTO stripped shell + embedded `--och-cli` (`35,752,592 B`) |
 | `Contents/MacOS/och` (`och-sidecar`) | `0.34 MiB` | Pure `std` Unix `exec` trampoline (`357,760 B`) |
 | `Contents/MacOS/och-watchdog` | `0.49 MiB` | Pipe-bound crash rollback watchdog (`512,656 B`) |
-| Standalone `target/release/och` | `19.19 MiB` | Pure headless CLI (`20,122,096 B`) |
-| Standalone `target/release/opencharlesd` | `18.24 MiB` | Persistent headless daemon (`19,126,448 B`) |
-| Startup entry JS (`dist/assets/index-*.js`) | **256.35 kB** (`75.26 kB` gzip) | Enforced `< 500 kB` budget; heavy views lazy-loaded |
+| Standalone `target/release/och` | `20.05 MiB` | Pure headless CLI (`21,020,976 B`) |
+| Standalone `target/release/opencharlesd` | `19.10 MiB` | Persistent headless daemon (`20,029,904 B`) |
+| Startup entry JS (`dist/assets/index-*.js`) | **331.58 kB** (`97.96 kB` gzip) | Enforced `< 500 kB` budget; heavy views lazy-loaded |
 
 Reproduce locally:
 
@@ -182,6 +190,16 @@ Dual **Structure** and **Sequence** views, **SSL Proxying** with pinning auto-by
     </td>
   </tr>
 </table>
+
+### Classic Charles Tools, Diff & Structured Body Parsers (`v0.2.0`)
+
+- **Block List & Allow List**: Strict **`Block > Allow > Normal`** precedence (Allow List filters only when enabled and non-empty), supporting `RejectStatus` (default `403` + custom message) and `CloseConnection`.
+- **No Caching, DNS Spoofing, Mirror & Reverse Proxies**: Per-host/global cache stripping (`If-Modified-Since` / `If-None-Match` / `ETag` / `Last-Modified`), dial-time DNS override preserving original `Host` & TLS SNI, non-blocking async disk mirroring (32 MiB default, 256 MiB cap, traversal-safe paths), and dynamic local Reverse Proxy listeners with live `bound_addr` / bind error reporting.
+- **Pure-Rust mTLS Client Certificates (PEM)**: Per-host PEM cert + write-only private key binding via `rustls` / `aws-lc-rs` (zero OpenSSL C dependency); private keys are never echoed in list APIs or MCP outputs, and `.p12`/`.pfx` selections surface copyable `openssl pkcs12` conversion commands.
+- **Single-Port SOCKS5 Inbound & Auth Upstream Proxy**: First-byte `0x05` sniffing accepts HTTP, HTTPS `CONNECT`, and SOCKS5 on the same port. Outbound chaining supports `http://user:pass@host:port` and `socks5://user:pass@host:port` with password redaction (`***`).
+- **Arbitrary HTTP Request Diff (`FlowDiffModal`)**: Set any flow as Baseline and compare Status, Duration/Size deltas, Headers (Added/Removed/Modified), and side-by-side `@codemirror/merge` Request/Response Bodies (with optional Redacted Diff).
+- **Structured Body Inspector Tabs**: Automatic decoders for **Form** (`application/x-www-form-urlencoded`, duplicates & wire order preserved), **Multipart** (boundary & part cards), **GraphQL** (single/batch operation highlighting + variables JSON tree), and **MessagePack** (bounded streaming decode to JSON tree).
+- **Extended Charles XML Import**: Imports `<blacklist>`, `<whitelist>`, `<noCaching>`, `<dnsSpoofing>`, `<mirror>`, `<reverseProxies>`, and `<clientCertificates>` with full per-tool summary counts and conversion warnings.
 
 ### Desktop Polish & Upstream Proxy Chaining
 
@@ -311,7 +329,7 @@ COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm e2e
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
 - Attribution notices: [`NOTICE`](NOTICE)
-- Third-party dependency inventory (901 locked Cargo & npm packages, zero copyleft violations): [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
+- Third-party dependency inventory (903 locked Cargo & npm packages, zero copyleft violations): [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
 
 <p align="center">
   <sub>Not affiliated with XK72. Charles is a trademark of XK72 Ltd.</sub>

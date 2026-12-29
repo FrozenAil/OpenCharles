@@ -1,6 +1,7 @@
 import type {
   AiPromptDiffDto,
   AiTraceDetailDto,
+  BodyPartDto,
   BreakpointEditDto,
   BreakpointPendingListDto,
   BreakpointRuleDto,
@@ -20,7 +21,9 @@ import type {
   ProtoWorkspaceDto,
   RepeatAdvancedReqDto,
   RepeatSummaryDto,
+  ReverseProxyStatusDto,
   RewriteRuleDto,
+  RuleEntryDto,
   RuleImportReportDto,
   RuleSetDto,
   RuleTestResultDto,
@@ -33,6 +36,7 @@ import type {
   SslProxyingConfigDto,
   StreamFrameDto,
   StreamFramePageDto,
+  StructuredBodyInspectionDto,
   SystemProxyStatusDto,
   ThrottleConfigDto,
   ViewportQueryDto,
@@ -50,6 +54,8 @@ interface MockFlowEntry {
   aiTrace?: AiTraceDetailDto;
   grpcInspection?: GrpcFlowInspectionDto;
   wsFrames?: StreamFrameDto[];
+  structuredReq?: StructuredBodyInspectionDto;
+  structuredRes?: StructuredBodyInspectionDto;
 }
 
 const TINY_BADGE_PNG_DATA_URL =
@@ -113,6 +119,13 @@ function buildLargeChunk(offset: number, limit: number): string {
     pos += line.length;
   }
   return out.slice(0, safeEnd - safeOffset);
+}
+
+function redactUpstreamUrl(raw: string): string {
+  return raw.replace(
+    /^([a-z0-9+.-]+:\/\/[^:/?#@]+:)([^@]+)(@)/i,
+    (_m, p1: string, _p2: string, p3: string) => `${p1}***${p3}`,
+  );
 }
 
 function redactMockText(input: string): string {
@@ -1215,6 +1228,315 @@ function createInitialFlows(): MockFlowEntry[] {
       resBodyText: "",
       wsFrames,
     },
+    {
+      detail: {
+        summary: {
+          id: 112,
+          state: "completed",
+          scheme: "https",
+          method: "POST",
+          host: "forms.internal",
+          port: 443,
+          path: "/api/profile",
+          status: 200,
+          contentType: "application/json",
+          reqBytes: 58,
+          resBytes: 15,
+          startedAtMs: now + 9400,
+          durationMs: 22.1,
+          mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "curl (48201)",
+          error: null,
+        },
+        url: "https://forms.internal/api/profile",
+        httpVersion: "HTTP/1.1",
+        requestHeaders: [
+          { name: "Host", value: "forms.internal" },
+          { name: "Content-Type", value: "application/x-www-form-urlencoded" },
+        ],
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: "tag=rust&tag=proxy&name=OpenCharles+User",
+        responsePreview: '{"saved":true}',
+        timing: {
+          startedAtMs: now + 9400,
+          dnsMs: 0.4,
+          tcpConnectMs: 1.0,
+          tlsHandshakeMs: 2.1,
+          ttfbMs: 16.0,
+          totalMs: 22.1,
+        },
+        tls: null,
+        process: { pid: 48201, name: "curl", executable: "/usr/bin/curl" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText: "tag=rust&tag=proxy&name=OpenCharles+User&role=admin",
+      resBodyText: '{"saved":true}',
+      structuredReq: {
+        contentType: "application/x-www-form-urlencoded",
+        rawSize: 51,
+        capturedSize: 51,
+        truncated: false,
+        body: {
+          kind: "form_url_encoded",
+          fields: [
+            { name: "tag", value: "rust" },
+            { name: "tag", value: "proxy" },
+            { name: "name", value: "OpenCharles User" },
+            { name: "role", value: "admin" },
+          ],
+        },
+      },
+    },
+    {
+      detail: {
+        summary: {
+          id: 113,
+          state: "completed",
+          scheme: "https",
+          method: "POST",
+          host: "upload.internal",
+          port: 443,
+          path: "/api/upload",
+          status: 201,
+          contentType: "application/json",
+          reqBytes: 312,
+          resBytes: 24,
+          startedAtMs: now + 9800,
+          durationMs: 41.3,
+          mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "curl (48201)",
+          error: null,
+        },
+        url: "https://upload.internal/api/upload",
+        httpVersion: "HTTP/1.1",
+        requestHeaders: [
+          { name: "Host", value: "upload.internal" },
+          { name: "Content-Type", value: "multipart/form-data; boundary=----OchBoundary" },
+        ],
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: "------OchBoundary",
+        responsePreview: '{"uploaded":true}',
+        timing: {
+          startedAtMs: now + 9800,
+          dnsMs: 0.5,
+          tcpConnectMs: 1.4,
+          tlsHandshakeMs: 3.1,
+          ttfbMs: 31.0,
+          totalMs: 41.3,
+        },
+        tls: null,
+        process: { pid: 48201, name: "curl", executable: "/usr/bin/curl" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText:
+        '------OchBoundary\r\nContent-Disposition: form-data; name="title"\r\n\r\ndiagnostics',
+      resBodyText: '{"uploaded":true}',
+      structuredReq: {
+        contentType: "multipart/form-data; boundary=----OchBoundary",
+        rawSize: 312,
+        capturedSize: 312,
+        truncated: false,
+        body: {
+          kind: "multipart_form",
+          boundary: "----OchBoundary",
+          truncatedParts: false,
+          parts: [
+            {
+              name: "title",
+              filename: null,
+              contentType: null,
+              headers: [{ name: "Content-Disposition", value: 'form-data; name="title"' }],
+              byteSize: 11,
+              isBinary: false,
+              preview: "diagnostics",
+              previewTruncated: false,
+            },
+            {
+              name: "avatar",
+              filename: "badge.png",
+              contentType: "image/png",
+              headers: [
+                {
+                  name: "Content-Disposition",
+                  value: 'form-data; name="avatar"; filename="badge.png"',
+                },
+                { name: "Content-Type", value: "image/png" },
+              ],
+              byteSize: 128,
+              isBinary: true,
+              preview: "89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 48 44 52",
+              previewTruncated: false,
+            },
+          ],
+        },
+      },
+    },
+    {
+      detail: {
+        summary: {
+          id: 114,
+          state: "completed",
+          scheme: "https",
+          method: "POST",
+          host: "graphql.internal",
+          port: 443,
+          path: "/graphql",
+          status: 200,
+          contentType: "application/json",
+          reqBytes: 182,
+          resBytes: 68,
+          startedAtMs: now + 10_200,
+          durationMs: 36.4,
+          mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "node (51108)",
+          error: null,
+        },
+        url: "https://graphql.internal/graphql",
+        httpVersion: "HTTP/2",
+        requestHeaders: [
+          { name: "Host", value: "graphql.internal" },
+          { name: "Content-Type", value: "application/json" },
+        ],
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: "mutation UpdateOrder",
+        responsePreview: '{"data":{"updateOrder":{"id":"ord-42"}}}',
+        timing: {
+          startedAtMs: now + 10_200,
+          dnsMs: 0.4,
+          tcpConnectMs: 1.2,
+          tlsHandshakeMs: 2.5,
+          ttfbMs: 28.0,
+          totalMs: 36.4,
+        },
+        tls: null,
+        process: { pid: 51108, name: "node", executable: "/opt/homebrew/bin/node" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText: JSON.stringify(
+        {
+          operationName: "UpdateOrder",
+          query:
+            "mutation UpdateOrder($id: ID!) {\n  updateOrder(id: $id) {\n    id\n    status\n  }\n}",
+          variables: { id: "ord-42", notify: true },
+        },
+        null,
+        2,
+      ),
+      resBodyText: '{"data":{"updateOrder":{"id":"ord-42","status":"shipped"}}}',
+      structuredReq: {
+        contentType: "application/json",
+        rawSize: 182,
+        capturedSize: 182,
+        truncated: false,
+        body: {
+          kind: "graph_ql",
+          isBatch: false,
+          operationType: "mutation",
+          operationName: "UpdateOrder",
+          query:
+            "# Update order status\nmutation UpdateOrder($id: ID!) {\n  updateOrder(id: $id) {\n    id\n    status\n  }\n}",
+          variablesJson: JSON.stringify({ id: "ord-42", notify: true }, null, 2),
+          batchItems: [],
+        },
+      },
+    },
+    {
+      detail: {
+        summary: {
+          id: 115,
+          state: "completed",
+          scheme: "https",
+          method: "GET",
+          host: "rpc.internal",
+          port: 443,
+          path: "/v2/metrics.msgpack",
+          status: 200,
+          contentType: "application/msgpack",
+          reqBytes: 0,
+          resBytes: 38,
+          startedAtMs: now + 10_600,
+          durationMs: 12.8,
+          mitm: true,
+          paused: false,
+          isThrottled: false,
+          isWebsocket: false,
+          isGrpc: false,
+          aiModel: null,
+          ruleBadge: null,
+          processName: "node (51108)",
+          error: null,
+        },
+        url: "https://rpc.internal/v2/metrics.msgpack",
+        httpVersion: "HTTP/2",
+        requestHeaders: [{ name: "Host", value: "rpc.internal" }],
+        responseHeaders: [{ name: "Content-Type", value: "application/msgpack" }],
+        responseTrailers: [],
+        requestBody: null,
+        responseBody: null,
+        requestPreview: "",
+        responsePreview: "[msgpack 38 bytes]",
+        timing: {
+          startedAtMs: now + 10_600,
+          dnsMs: 0.2,
+          tcpConnectMs: 0.8,
+          tlsHandshakeMs: 1.9,
+          ttfbMs: 8.5,
+          totalMs: 12.8,
+        },
+        tls: null,
+        process: { pid: 51108, name: "node", executable: "/opt/homebrew/bin/node" },
+        aiProvider: null,
+        ruleBadge: null,
+      },
+      reqBodyText: "",
+      resBodyText: "[binary msgpack payload]",
+      structuredRes: {
+        contentType: "application/msgpack",
+        rawSize: 38,
+        capturedSize: 38,
+        truncated: false,
+        body: {
+          kind: "message_pack",
+          decodedJson: JSON.stringify(
+            { svc: "och-proxy", rps: 76778, p99_ms: 0.484, ok: true },
+            null,
+            2,
+          ),
+          inputBytes: 38,
+          elementCount: 9,
+        },
+      },
+    },
   ];
 }
 
@@ -1380,6 +1702,81 @@ export class InBrowserMockHost {
         timeoutMs: 250,
         failOpen: true,
         code: `function onRequest(ctx) {\n  const sig = och.crypto.hmacSha256Hex("dev-key", ctx.bodyText || "");\n  ctx.headers["x-och-sig"] = sig;\n  console.log("signed flow", ctx.flowId, sig.slice(0, 8));\n}\n`,
+      },
+    ],
+    blockListEnabled: true,
+    blockList: [
+      {
+        id: "bl-ads",
+        name: "Block Telemetry Tracker",
+        enabled: true,
+        matcher: {
+          scheme: null,
+          host: "ads.example.com",
+          port: null,
+          method: null,
+          path: "/*",
+          pathIsRegex: false,
+          query: null,
+          header: null,
+          bodyContains: null,
+          bodyRegex: null,
+        },
+        action: { kind: "rejectStatus", statusCode: 403, message: "Blocked by OpenCharles" },
+      },
+    ],
+    allowListEnabled: false,
+    allowListAction: { kind: "rejectStatus", statusCode: 403, message: "Blocked by OpenCharles" },
+    allowList: [],
+    noCaching: {
+      enabled: false,
+      onlySelectedHosts: false,
+      selectedHosts: [],
+    },
+    dnsSpoofing: {
+      enabled: true,
+      rules: [
+        {
+          id: "dns-local",
+          enabled: true,
+          host: "*.staging.local",
+          address: "127.0.0.1",
+        },
+      ],
+    },
+    mirror: {
+      enabled: false,
+      outputDir: "/tmp/opencharles-mirror",
+      onlySelectedLocations: false,
+      rules: [],
+      maxFileBytes: 32 * 1024 * 1024,
+    },
+    reverseProxiesEnabled: true,
+    reverseProxies: [
+      {
+        id: "rp-local-api",
+        name: "Local API Gateway",
+        enabled: true,
+        localPort: 18080,
+        remoteScheme: "http",
+        remoteHost: "127.0.0.1",
+        remotePort: 8080,
+        preserveHost: true,
+      },
+    ],
+    clientCertificatesEnabled: true,
+    clientCertificates: [
+      {
+        id: "cc-mtls-demo",
+        name: "Demo mTLS Cert",
+        enabled: true,
+        host: "mtls.internal",
+        port: 8443,
+        certPath: "/certs/client-cert.pem",
+        keyPath: "/certs/client-key.pem",
+        certPem: null,
+        keyPem: null,
+        hasKeyPem: true,
       },
     ],
   };
@@ -1775,18 +2172,39 @@ export class InBrowserMockHost {
     const sc = this.ruleSet.scriptsEnabled
       ? this.ruleSet.scripts.filter((r) => r.enabled).length
       : 0;
+    const bl = this.ruleSet.blockListEnabled
+      ? this.ruleSet.blockList.filter((r) => r.enabled).length
+      : 0;
+    const al = this.ruleSet.allowListEnabled
+      ? this.ruleSet.allowList.filter((r) => r.enabled).length
+      : 0;
+    const nc = this.ruleSet.noCaching.enabled ? 1 : 0;
+    const dns = this.ruleSet.dnsSpoofing.enabled
+      ? this.ruleSet.dnsSpoofing.rules.filter((r) => r.enabled).length
+      : 0;
+    const mirror = this.ruleSet.mirror.enabled ? 1 : 0;
+    const rp = this.ruleSet.reverseProxiesEnabled
+      ? this.ruleSet.reverseProxies.filter((r) => r.enabled).length
+      : 0;
+    const cc = this.ruleSet.clientCertificatesEnabled
+      ? this.ruleSet.clientCertificates.filter((r) => r.enabled).length
+      : 0;
+    const redactedUpstream = this.upstreamProxyUrl
+      ? redactUpstreamUrl(this.upstreamProxyUrl)
+      : null;
     return {
       listenAddr: this.allowLan ? "0.0.0.0:8888" : "127.0.0.1:8888",
       recording: this.recording,
       allowLan: this.allowLan,
-      upstreamProxyUrl: this.upstreamProxyUrl,
+      upstreamProxyUrl: redactedUpstream,
+      upstreamProxyRedacted: redactedUpstream,
       detectedSystemProxy: this.detectedSystemProxy,
       systemProxyEnabled: this.systemProxyEnabled,
       systemProxyMode: "dry_run",
       watchdogActive: this.systemProxyEnabled,
       sslProxyingEnabled: this.sslConfig.enabled,
       mitmHostCount: this.sslConfig.includeRules.length,
-      activeRulesCount: ml + mr + rw + bp + sc,
+      activeRulesCount: ml + mr + rw + bp + sc + bl + al + nc + dns + mirror + rp + cc,
       mapLocalActiveCount: ml,
       mapRemoteActiveCount: mr,
       rewriteActiveCount: rw,
@@ -2032,6 +2450,27 @@ export class InBrowserMockHost {
       case "scripts":
         this.ruleSet.scriptsEnabled = enabled;
         break;
+      case "blockList":
+        this.ruleSet.blockListEnabled = enabled;
+        break;
+      case "allowList":
+        this.ruleSet.allowListEnabled = enabled;
+        break;
+      case "noCaching":
+        this.ruleSet.noCaching.enabled = enabled;
+        break;
+      case "dnsSpoofing":
+        this.ruleSet.dnsSpoofing.enabled = enabled;
+        break;
+      case "mirror":
+        this.ruleSet.mirror.enabled = enabled;
+        break;
+      case "reverseProxies":
+        this.ruleSet.reverseProxiesEnabled = enabled;
+        break;
+      case "clientCertificates":
+        this.ruleSet.clientCertificatesEnabled = enabled;
+        break;
     }
   }
 
@@ -2085,6 +2524,122 @@ export class InBrowserMockHost {
     return rule;
   }
 
+  upsertRuleEntry(entry: RuleEntryDto): RuleSetDto {
+    const upsertById = <T extends { id: string }>(list: T[], item: T): void => {
+      const idx = list.findIndex((x) => x.id === item.id);
+      if (idx >= 0) {
+        list[idx] = item;
+      } else {
+        list.push(item);
+      }
+    };
+    switch (entry.ruleKind) {
+      case "blockList": {
+        const { ruleKind: _, ...rule } = entry;
+        upsertById(this.ruleSet.blockList, rule);
+        break;
+      }
+      case "allowList": {
+        const { ruleKind: _, ...rule } = entry;
+        upsertById(this.ruleSet.allowList, rule);
+        break;
+      }
+      case "allowListSettings":
+        this.ruleSet.allowListEnabled = entry.enabled;
+        this.ruleSet.allowListAction = entry.action;
+        break;
+      case "noCachingSettings": {
+        const { ruleKind: _, ...cfg } = entry;
+        this.ruleSet.noCaching = cfg;
+        break;
+      }
+      case "dnsSpoof": {
+        const { ruleKind: _, ...rule } = entry;
+        upsertById(this.ruleSet.dnsSpoofing.rules, rule);
+        break;
+      }
+      case "dnsSpoofingSettings": {
+        const { ruleKind: _, ...cfg } = entry;
+        this.ruleSet.dnsSpoofing = cfg;
+        break;
+      }
+      case "mirror": {
+        const { ruleKind: _, ...rule } = entry;
+        upsertById(this.ruleSet.mirror.rules, rule);
+        break;
+      }
+      case "mirrorSettings": {
+        const { ruleKind: _, ...cfg } = entry;
+        this.ruleSet.mirror = cfg;
+        break;
+      }
+      case "reverseProxy": {
+        const { ruleKind: _, ...rule } = entry;
+        upsertById(this.ruleSet.reverseProxies, rule);
+        break;
+      }
+      case "clientCert": {
+        const { ruleKind: _, ...rule } = entry;
+        const hasNewKey = Boolean(rule.keyPem && rule.keyPem.trim().length > 0);
+        const existing = this.ruleSet.clientCertificates.find((c) => c.id === rule.id);
+        const safeRule = {
+          ...rule,
+          keyPem: null,
+          hasKeyPem: hasNewKey || Boolean(existing?.hasKeyPem) || Boolean(rule.keyPath),
+        };
+        upsertById(this.ruleSet.clientCertificates, safeRule);
+        break;
+      }
+      default:
+        break;
+    }
+    return this.getRules();
+  }
+
+  getReverseProxyStatuses(): ReverseProxyStatusDto[] {
+    return this.ruleSet.reverseProxies.map((r) => ({
+      id: r.id,
+      name: r.name,
+      enabled: this.ruleSet.reverseProxiesEnabled && r.enabled,
+      localPort: r.localPort,
+      boundAddr:
+        this.ruleSet.reverseProxiesEnabled && r.enabled ? `127.0.0.1:${r.localPort}` : null,
+      remoteScheme: r.remoteScheme,
+      remoteHost: r.remoteHost,
+      remotePort: r.remotePort,
+      preserveHost: r.preserveHost,
+      error: null,
+    }));
+  }
+
+  inspectStructuredBody(
+    flowId: number,
+    part: BodyPartDto,
+    redacted: boolean,
+  ): StructuredBodyInspectionDto {
+    const entry = this.flows.find((f) => f.detail.summary.id === flowId);
+    const preset = part === "request" ? entry?.structuredReq : entry?.structuredRes;
+    if (preset) {
+      const cloned = JSON.parse(JSON.stringify(preset)) as StructuredBodyInspectionDto;
+      if (redacted && cloned.body.kind === "form_url_encoded") {
+        cloned.body.fields = cloned.body.fields.map((f) => ({
+          name: f.name,
+          value: redactMockText(f.value),
+        }));
+      }
+      return cloned;
+    }
+    const text = part === "request" ? (entry?.reqBodyText ?? "") : (entry?.resBodyText ?? "");
+    const out = redacted ? redactMockText(text) : text;
+    return {
+      contentType: part === "response" ? (entry?.detail.summary.contentType ?? null) : "text/plain",
+      rawSize: text.length,
+      capturedSize: out.length,
+      truncated: false,
+      body: { kind: "plain_text", text: out },
+    };
+  }
+
   getThrottle(): ThrottleConfigDto {
     return JSON.parse(JSON.stringify(this.ruleSet.throttle)) as ThrottleConfigDto;
   }
@@ -2113,6 +2668,30 @@ export class InBrowserMockHost {
         break;
       case "scripts":
         this.ruleSet.scripts = this.ruleSet.scripts.filter((r) => r.id !== ruleId);
+        break;
+      case "blockList":
+        this.ruleSet.blockList = this.ruleSet.blockList.filter((r) => r.id !== ruleId);
+        break;
+      case "allowList":
+        this.ruleSet.allowList = this.ruleSet.allowList.filter((r) => r.id !== ruleId);
+        break;
+      case "dnsSpoofing":
+        this.ruleSet.dnsSpoofing.rules = this.ruleSet.dnsSpoofing.rules.filter(
+          (r) => r.id !== ruleId,
+        );
+        break;
+      case "mirror":
+        this.ruleSet.mirror.rules = this.ruleSet.mirror.rules.filter((r) => r.id !== ruleId);
+        break;
+      case "reverseProxies":
+        this.ruleSet.reverseProxies = this.ruleSet.reverseProxies.filter((r) => r.id !== ruleId);
+        break;
+      case "clientCertificates":
+        this.ruleSet.clientCertificates = this.ruleSet.clientCertificates.filter(
+          (r) => r.id !== ruleId,
+        );
+        break;
+      case "noCaching":
         break;
     }
   }
@@ -2174,6 +2753,12 @@ export class InBrowserMockHost {
       rewriteApplied,
       resultingUrl: url,
       resultingHeaders: outHeaders,
+      blockedByRuleId: null,
+      allowListBlocked: false,
+      noCachingApplied: this.ruleSet.noCaching.enabled,
+      dnsSpoofedTarget: null,
+      mirrorMatched: this.ruleSet.mirror.enabled,
+      clientCertRuleId: null,
     };
   }
 
@@ -2187,8 +2772,15 @@ export class InBrowserMockHost {
       rewriteActionsImported: 1,
       breakpointsImported: 1,
       throttleHostsImported: 1,
+      blockListImported: 2,
+      allowListImported: 1,
+      dnsSpoofingImported: 1,
+      noCachingImported: 1,
+      mirrorImported: 1,
+      reverseProxiesImported: 1,
+      clientCertsImported: 1,
       warnings: [
-        "Browser preview simulated import; desktop mode parses actual XML files via och-rules.",
+        "PKCS#12 (.p12) skipped: run openssl pkcs12 -in client.p12 -clcerts -nokeys -out client-cert.pem",
       ],
     };
   }

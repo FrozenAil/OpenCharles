@@ -690,12 +690,13 @@ async fn dispatch_rpc(
             }),
         ),
         "host_info" => {
-            let rules = state.rules.get_config();
-            let upstream_proxy_url = state
+            let mut rules = state.rules.get_config();
+            redact_client_cert_keys(&mut rules);
+            let upstream_proxy_redacted = state
                 .upstream_proxy
                 .read()
                 .as_ref()
-                .map(UpstreamProxyConfig::raw_url);
+                .map(UpstreamProxyConfig::display_redacted);
             json_response(
                 StatusCode::OK,
                 &json!({
@@ -703,7 +704,8 @@ async fn dispatch_rpc(
                     "mcp_addr": state.mcp_addr.read().map(|a| a.to_string()),
                     "recording": state.storage.is_recording(),
                     "allow_lan": state.allow_lan.load(Ordering::Acquire),
-                    "upstream_proxy_url": upstream_proxy_url,
+                    "upstream_proxy_url": upstream_proxy_redacted,
+                    "upstream_proxy_redacted": upstream_proxy_redacted,
                     "strip_alt_svc": state.strip_alt_svc.load(Ordering::Acquire),
                     "l1_count": state.storage.l1().len(),
                     "pending_breakpoints": state.breakpoints.pending_count(),
@@ -733,6 +735,7 @@ async fn dispatch_rpc(
                 );
             }
             let persisted = parsed.as_ref().map(UpstreamProxyConfig::raw_url);
+            let redacted = parsed.as_ref().map(UpstreamProxyConfig::display_redacted);
             if let Err(e) = crate::persist_upstream_proxy(&state.data_dir, persisted.as_deref()) {
                 return json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -740,7 +743,13 @@ async fn dispatch_rpc(
                 );
             }
             *state.upstream_proxy.write() = parsed;
-            json_response(StatusCode::OK, &json!({ "upstream_proxy_url": persisted }))
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "upstream_proxy_url": redacted,
+                    "upstream_proxy_redacted": redacted,
+                }),
+            )
         }
         "recording_set" => {
             let enabled = params
@@ -856,10 +865,21 @@ async fn dispatch_rpc(
                 Err(e) => json_response(StatusCode::NOT_FOUND, &json!({ "error": e.to_string() })),
             }
         }
-        "reverse_proxies_status" => json_response(
-            StatusCode::OK,
-            &json!({ "reverse_proxies": state.reverse_proxies.list_status() }),
-        ),
+        "reverse_proxies_status" => {
+            let cfg = state.rules.get_config();
+            let _ = state
+                .reverse_proxies
+                .sync_rules(
+                    cfg.reverse_proxies_enabled,
+                    &cfg.reverse_proxies,
+                    state.allow_lan.load(Ordering::Acquire),
+                )
+                .await;
+            json_response(
+                StatusCode::OK,
+                &json!({ "reverse_proxies": state.reverse_proxies.list_status() }),
+            )
+        }
         "ca_trust_info" => {
             json_response(StatusCode::OK, &build_ca_trust_info(&state.ca, &state.ca_cert_path))
         }
@@ -919,7 +939,11 @@ async fn dispatch_rpc(
                 Err(e) => json_response(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
             }
         }
-        "rules_list" => json_response(StatusCode::OK, &state.rules.get_config()),
+        "rules_list" => {
+            let mut rules = state.rules.get_config();
+            redact_client_cert_keys(&mut rules);
+            json_response(StatusCode::OK, &rules)
+        }
         "rules_upsert" => match serde_json::from_value::<RuleEntry>(params) {
             Ok(entry) => match state.rules.upsert_rule(entry) {
                 Ok(id) => json_response(StatusCode::OK, &json!({ "ok": true, "id": id })),
@@ -1287,6 +1311,18 @@ fn build_blob_response(
         builder = builder.header("X-Och-Content-Type", ct);
     }
     builder.body(Full::new(body)).expect("valid blob response")
+}
+
+fn redact_client_cert_keys(cfg: &mut och_rules::RuleSetConfig) {
+    for cert in &mut cfg.client_certificates {
+        if cert
+            .key_pem
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            cert.key_pem = Some("[REDACTED:private-key]".to_string());
+        }
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

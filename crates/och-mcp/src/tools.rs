@@ -1076,7 +1076,7 @@ impl OpenCharlesMcpServer {
 #[tool_handler(
     router = self.tool_router,
     name = "opencharles",
-    version = "0.1.0",
+    version = "0.2.0",
     instructions = "OpenCharles native debugging proxy MCP server. All outputs are deterministically redacted via och-redact."
 )]
 impl rmcp::ServerHandler for OpenCharlesMcpServer {}

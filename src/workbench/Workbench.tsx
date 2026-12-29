@@ -16,6 +16,9 @@ const LazyAiTraceTab = React.lazy(() =>
 const LazyPromptDiffModal = React.lazy(() =>
   import("../features/ai-trace/PromptDiffModal").then((m) => ({ default: m.PromptDiffModal })),
 );
+const LazyFlowDiffModal = React.lazy(() =>
+  import("../features/flow-diff/FlowDiffModal").then((m) => ({ default: m.FlowDiffModal })),
+);
 const LazyCommandPalette = React.lazy(() =>
   import("../features/command-palette/CommandPalette").then((m) => ({
     default: m.CommandPalette,
@@ -134,6 +137,7 @@ export const Workbench: React.FC = () => {
         {activeModal === "repeat-advanced" ? <LazyRepeatAdvancedModal /> : null}
         {activeModal === "cert-guide" ? <LazyCertGuideModal /> : null}
         {activeModal === "prompt-diff" ? <LazyPromptDiffModal /> : null}
+        {activeModal === "flow-diff" ? <LazyFlowDiffModal /> : null}
         {activeModal === "command-palette" ? <LazyCommandPalette /> : null}
       </Suspense>
 

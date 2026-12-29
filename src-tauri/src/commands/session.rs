@@ -1,9 +1,12 @@
-use och_core::{FlowDetail, FlowId};
+use och_core::{BodyPart, FlowDetail, FlowId};
 use serde_json::json;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use crate::dto::{FlowDetailDto, HostStatusDto, ViewportQueryDto, format_provider_name};
+use crate::dto::{
+    BodyPartDto, FlowDetailDto, HostStatusDto, StructuredBodyInspectionDto, ViewportQueryDto,
+    format_provider_name,
+};
 use crate::error::IpcError;
 use crate::events::OchEvent;
 use crate::state::{DesktopHostState, HostBackend};
@@ -170,6 +173,35 @@ pub async fn flow_search_fts(
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
             Ok(ids)
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn inspect_structured_body(
+    state: State<'_, DesktopHostState>,
+    flow_id: u64,
+    part: BodyPartDto,
+    redacted_preview: bool,
+) -> Result<StructuredBodyInspectionDto, IpcError> {
+    let core_part: BodyPart = part.into();
+    match state.backend() {
+        HostBackend::Embedded(host_arc) => {
+            let guard = host_arc.read().await;
+            let Some(host) = guard.as_ref() else {
+                return Err(IpcError::io("host unavailable"));
+            };
+            let info = host
+                .inspect_structured_body(FlowId(flow_id), core_part, redacted_preview)
+                .await?;
+            Ok(info.into())
+        }
+        HostBackend::Attached(client) => {
+            let info = client
+                .inspect_structured_body(FlowId(flow_id), core_part, redacted_preview)
+                .await?;
+            Ok(info.into())
         }
     }
 }

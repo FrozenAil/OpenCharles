@@ -16,10 +16,11 @@ export const EmptyCaptureGuide: React.FC = () => {
   const isLive = hostStatus?.systemProxyMode === "live";
   const listenAddr = hostStatus?.listenAddr ?? "127.0.0.1:8888";
   const detectedProxy = hostStatus?.detectedSystemProxy ?? null;
-  const upstreamUrl = hostStatus?.upstreamProxyUrl ?? null;
+  const upstreamUrl = hostStatus?.upstreamProxyRedacted ?? hostStatus?.upstreamProxyUrl ?? null;
   const hasConflict = Boolean(detectedProxy && !upstreamUrl);
 
   const curlCmd = `curl -x http://${listenAddr} http://example.com`;
+  const socksCmd = `curl --socks5-hostname ${listenAddr} http://example.com`;
   const ochRunCmd = "och run -- curl https://example.com";
 
   const copyCmd = async (label: string, cmd: string): Promise<void> => {
@@ -43,6 +44,9 @@ export const EmptyCaptureGuide: React.FC = () => {
       <div className={styles.emptyGuideMeta}>
         <span>{t.emptyGuide.listenerLabel}:</span>
         <code className="mono">{listenAddr}</code>
+        <Chip tone="ok" data-testid="empty-inbound-protocols-badge">
+          {t.toolbar.inboundProtocolsBadge}
+        </Chip>
         {upstreamUrl ? (
           <Chip tone="ok" data-testid="empty-upstream-active">
             {t.emptyGuide.upstreamActive(upstreamUrl)}
@@ -81,6 +85,20 @@ export const EmptyCaptureGuide: React.FC = () => {
             <span>{t.emptyGuide.copyCurlTest}</span>
           </Button>
         </div>
+        <div className={styles.emptyCmdRow}>
+          <code className="mono">{socksCmd}</code>
+          <Button
+            size="small"
+            onClick={() => void copyCmd("SOCKS5", socksCmd)}
+            data-testid="empty-copy-socks-btn"
+          >
+            <IconCopy size={11} />
+            <span>{t.emptyGuide.copySocksTest}</span>
+          </Button>
+        </div>
+        <span style={{ fontSize: "var(--och-fs-xs)", color: "var(--och-text-faint)" }}>
+          {t.emptyGuide.inboundSocksNote}
+        </span>
         <div className={styles.emptyCmdRow}>
           <code className="mono">{ochRunCmd}</code>
           <Button

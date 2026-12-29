@@ -21,6 +21,19 @@ import styles from "./rules.module.css";
 const LazyScriptEditorPanel = React.lazy(() =>
   import("./ScriptEditorPanel").then((m) => ({ default: m.ScriptEditorPanel })),
 );
+const LazyClassicToolsPanel = React.lazy(() =>
+  import("./ClassicToolsPanel").then((m) => ({ default: m.ClassicToolsPanel })),
+);
+
+const CLASSIC_TOOL_KINDS = new Set<RuleToolKindDto>([
+  "blockList",
+  "allowList",
+  "noCaching",
+  "dnsSpoofing",
+  "mirror",
+  "reverseProxies",
+  "clientCertificates",
+]);
 
 function emptyMatcher() {
   return {
@@ -216,6 +229,13 @@ export const RulesDrawer: React.FC = () => {
   const rwRules = ruleSet?.rewrite ?? [];
   const bpRules = ruleSet?.breakpoints ?? [];
   const scRules = ruleSet?.scripts ?? [];
+  const blRules = ruleSet?.blockList ?? [];
+  const alRules = ruleSet?.allowList ?? [];
+  const dnsRules = ruleSet?.dnsSpoofing.rules ?? [];
+  const mirrorRules = ruleSet?.mirror.rules ?? [];
+  const rpRules = ruleSet?.reverseProxies ?? [];
+  const ccRules = ruleSet?.clientCertificates ?? [];
+  const isClassicTool = CLASSIC_TOOL_KINDS.has(tool);
   const activeToolEnabled =
     tool === "mapLocal"
       ? (ruleSet?.mapLocalEnabled ?? true)
@@ -225,17 +245,60 @@ export const RulesDrawer: React.FC = () => {
           ? (ruleSet?.breakpointsEnabled ?? false)
           : tool === "scripts"
             ? (ruleSet?.scriptsEnabled ?? true)
-            : (ruleSet?.rewriteEnabled ?? true);
+            : tool === "blockList"
+              ? (ruleSet?.blockListEnabled ?? true)
+              : tool === "allowList"
+                ? (ruleSet?.allowListEnabled ?? false)
+                : tool === "noCaching"
+                  ? (ruleSet?.noCaching.enabled ?? false)
+                  : tool === "dnsSpoofing"
+                    ? (ruleSet?.dnsSpoofing.enabled ?? true)
+                    : tool === "mirror"
+                      ? (ruleSet?.mirror.enabled ?? false)
+                      : tool === "reverseProxies"
+                        ? (ruleSet?.reverseProxiesEnabled ?? true)
+                        : tool === "clientCertificates"
+                          ? (ruleSet?.clientCertificatesEnabled ?? true)
+                          : (ruleSet?.rewriteEnabled ?? true);
+
+  const activeToolLabel =
+    tool === "mapLocal"
+      ? t.rules.toolMapLocal
+      : tool === "mapRemote"
+        ? t.rules.toolMapRemote
+        : tool === "breakpoints"
+          ? t.rules.toolBreakpoints
+          : tool === "scripts"
+            ? t.rules.toolScripts
+            : tool === "blockList"
+              ? t.rules.toolBlockList
+              : tool === "allowList"
+                ? t.rules.toolAllowList
+                : tool === "noCaching"
+                  ? t.rules.toolNoCaching
+                  : tool === "dnsSpoofing"
+                    ? t.rules.toolDnsSpoofing
+                    : tool === "mirror"
+                      ? t.rules.toolMirror
+                      : tool === "reverseProxies"
+                        ? t.rules.toolReverseProxies
+                        : tool === "clientCertificates"
+                          ? t.rules.toolClientCerts
+                          : t.rules.toolRewrite;
 
   return (
     <Drawer
       open={open}
       title={t.rules.title}
-      width={860}
+      width={940}
       onClose={closeModal}
       footer={
         <>
-          <Button size="small" onClick={() => void handleImportCharles()}>
+          <Button
+            size="small"
+            onClick={() => void handleImportCharles()}
+            data-testid="import-charles-xml-btn"
+          >
             {t.rules.importCharlesXml}
           </Button>
           <Button size="small" onClick={() => void handleExportJson()}>
@@ -248,16 +311,81 @@ export const RulesDrawer: React.FC = () => {
       }
     >
       {importReport ? (
-        <div className={styles.reportBanner} style={{ marginBottom: 10 }}>
-          {t.rules.importSummary(
-            importReport.sslIncludesImported,
-            importReport.mapLocalImported,
-            importReport.mapRemoteImported,
-            importReport.rewriteSetsImported,
-            importReport.breakpointsImported,
-            importReport.throttleHostsImported,
-            importReport.warnings.length,
-          )}
+        <div
+          className={styles.reportBanner}
+          style={{ marginBottom: 10 }}
+          data-testid="charles-import-report"
+        >
+          <div className={styles.rowBetween}>
+            <strong>{t.rules.importReportTitle}</strong>
+            <Button size="small" variant="ghost" onClick={() => setImportReport(null)}>
+              {t.common.dismiss}
+            </Button>
+          </div>
+          <div className={styles.reportGrid}>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountSsl}</span>
+              <span className="tabular">+{importReport.sslIncludesImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountMapLocal}</span>
+              <span className="tabular">+{importReport.mapLocalImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountMapRemote}</span>
+              <span className="tabular">+{importReport.mapRemoteImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountRewrite}</span>
+              <span className="tabular">+{importReport.rewriteSetsImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountBreakpoints}</span>
+              <span className="tabular">+{importReport.breakpointsImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountThrottle}</span>
+              <span className="tabular">+{importReport.throttleHostsImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountBlockList}</span>
+              <span className="tabular">+{importReport.blockListImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountAllowList}</span>
+              <span className="tabular">+{importReport.allowListImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountDnsSpoofing}</span>
+              <span className="tabular">+{importReport.dnsSpoofingImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountNoCaching}</span>
+              <span className="tabular">+{importReport.noCachingImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountMirror}</span>
+              <span className="tabular">+{importReport.mirrorImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountReverseProxies}</span>
+              <span className="tabular">+{importReport.reverseProxiesImported}</span>
+            </div>
+            <div className={styles.reportStat}>
+              <span>{t.rules.importCountClientCerts}</span>
+              <span className="tabular">+{importReport.clientCertsImported}</span>
+            </div>
+          </div>
+          {importReport.warnings.length > 0 ? (
+            <div style={{ marginTop: 6 }}>
+              <strong>{t.rules.importWarningsTitle(importReport.warnings.length)}</strong>
+              <ul className={styles.reportWarnings}>
+                {importReport.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -305,6 +433,72 @@ export const RulesDrawer: React.FC = () => {
             <span>{t.rules.tabScripts}</span>
             <span className="tabular">{scRules.length}</span>
           </button>
+          <div className={styles.railSectionLabel}>Charles Tools</div>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "blockList" && styles.railBtnActive)}
+            onClick={() => setTool("blockList")}
+            data-testid="rules-tab-blockList"
+          >
+            <span>{t.rules.tabBlockList}</span>
+            <span className="tabular">{blRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "allowList" && styles.railBtnActive)}
+            onClick={() => setTool("allowList")}
+            data-testid="rules-tab-allowList"
+          >
+            <span>{t.rules.tabAllowList}</span>
+            <span className="tabular">{alRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "noCaching" && styles.railBtnActive)}
+            onClick={() => setTool("noCaching")}
+            data-testid="rules-tab-noCaching"
+          >
+            <span>{t.rules.tabNoCaching}</span>
+            <span className="tabular">
+              {ruleSet?.noCaching.enabled ? t.common.on : t.common.off}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "dnsSpoofing" && styles.railBtnActive)}
+            onClick={() => setTool("dnsSpoofing")}
+            data-testid="rules-tab-dnsSpoofing"
+          >
+            <span>{t.rules.tabDnsSpoofing}</span>
+            <span className="tabular">{dnsRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "mirror" && styles.railBtnActive)}
+            onClick={() => setTool("mirror")}
+            data-testid="rules-tab-mirror"
+          >
+            <span>{t.rules.tabMirror}</span>
+            <span className="tabular">{mirrorRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "reverseProxies" && styles.railBtnActive)}
+            onClick={() => setTool("reverseProxies")}
+            data-testid="rules-tab-reverseProxies"
+          >
+            <span>{t.rules.tabReverseProxies}</span>
+            <span className="tabular">{rpRules.length}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.railBtn, tool === "clientCertificates" && styles.railBtnActive)}
+            onClick={() => setTool("clientCertificates")}
+            data-testid="rules-tab-clientCertificates"
+          >
+            <span>{t.rules.tabClientCerts}</span>
+            <span className="tabular">{ccRules.length}</span>
+          </button>
           <button type="button" className={styles.railBtn} onClick={() => openModal("throttle")}>
             <span>{t.rules.tabThrottle}</span>
             <span className="tabular">
@@ -321,25 +515,17 @@ export const RulesDrawer: React.FC = () => {
                 checked={activeToolEnabled}
                 onChange={(e) => void toggleTool(tool, e.target.checked)}
               />
-              <span>
-                {t.rules.enablePrefix(
-                  tool === "mapLocal"
-                    ? t.rules.toolMapLocal
-                    : tool === "mapRemote"
-                      ? t.rules.toolMapRemote
-                      : tool === "breakpoints"
-                        ? t.rules.toolBreakpoints
-                        : tool === "scripts"
-                          ? t.rules.toolScripts
-                          : t.rules.toolRewrite,
-                )}
-              </span>
+              <span>{t.rules.enablePrefix(activeToolLabel)}</span>
             </label>
           </div>
 
           {tool === "scripts" ? (
             <Suspense fallback={<div className={styles.testerBox}>{t.rules.loadingEditor}</div>}>
               <LazyScriptEditorPanel />
+            </Suspense>
+          ) : isClassicTool ? (
+            <Suspense fallback={<div className={styles.testerBox}>{t.common.loading}</div>}>
+              <LazyClassicToolsPanel tool={tool} />
             </Suspense>
           ) : (
             <>
@@ -661,6 +847,18 @@ export const RulesDrawer: React.FC = () => {
                     SSL: {testResult.sslDecision} | MapLocal: {testResult.mapLocalRuleId ?? "none"}{" "}
                     | MapRemote: {testResult.mapRemoteTarget ?? "none"} | Rewrite:{" "}
                     {testResult.rewriteApplied ? "applied" : "none"}
+                    {testResult.blockedByRuleId
+                      ? ` | ${t.rules.testerBlockedBy(testResult.blockedByRuleId)}`
+                      : ""}
+                    {testResult.allowListBlocked ? ` | ${t.rules.testerAllowBlocked}` : ""}
+                    {testResult.noCachingApplied ? ` | ${t.rules.testerNoCaching}` : ""}
+                    {testResult.dnsSpoofedTarget
+                      ? ` | ${t.rules.testerDnsSpoof(testResult.dnsSpoofedTarget)}`
+                      : ""}
+                    {testResult.mirrorMatched ? ` | ${t.rules.testerMirrorMatched}` : ""}
+                    {testResult.clientCertRuleId
+                      ? ` | ${t.rules.testerClientCert(testResult.clientCertRuleId)}`
+                      : ""}
                     {"\n"}Result URL: {testResult.resultingUrl}
                   </div>
                 ) : null}

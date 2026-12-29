@@ -66,7 +66,8 @@ export const Toolbar: React.FC = () => {
   const isLiveMode = hostStatus?.systemProxyMode === "live";
   const sysProxyMode = isLiveMode ? "Live" : "DryRun";
   const listenAddr = hostStatus?.listenAddr ?? "127.0.0.1:8888";
-  const upstreamProxyUrl = hostStatus?.upstreamProxyUrl ?? null;
+  const upstreamProxyUrl =
+    hostStatus?.upstreamProxyRedacted ?? hostStatus?.upstreamProxyUrl ?? null;
   const detectedSystemProxy = hostStatus?.detectedSystemProxy ?? null;
   const hasProxyConflict = Boolean(detectedSystemProxy && !upstreamProxyUrl);
   const sslOn = hostStatus?.sslProxyingEnabled ?? true;
@@ -82,7 +83,11 @@ export const Toolbar: React.FC = () => {
   useEffect(() => {
     const onOpenProxy = (): void => {
       void refreshHostMetadata();
-      setUpstreamDraft(useSessionStore.getState().hostStatus?.upstreamProxyUrl ?? "");
+      const cur =
+        useSessionStore.getState().hostStatus?.upstreamProxyRedacted ??
+        useSessionStore.getState().hostStatus?.upstreamProxyUrl ??
+        "";
+      setUpstreamDraft(cur.includes("***") ? "" : cur);
       setProxyMenuOpen(true);
       setMcpOpen(false);
     };
@@ -95,7 +100,8 @@ export const Toolbar: React.FC = () => {
       const next = !prev;
       if (next) {
         void refreshHostMetadata();
-        setUpstreamDraft(upstreamProxyUrl ?? detectedSystemProxy ?? "");
+        const rawDraft = upstreamProxyUrl ?? detectedSystemProxy ?? "";
+        setUpstreamDraft(rawDraft.includes("***") ? "" : rawDraft);
         setMcpOpen(false);
       }
       return next;
@@ -454,8 +460,15 @@ export const Toolbar: React.FC = () => {
           </p>
 
           <div className={styles.snippetRow}>
-            <span>
-              {t.toolbar.proxyListenerLabel}: <strong className="mono">{listenAddr}</strong>
+            <span
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+            >
+              <span>
+                {t.toolbar.proxyListenerLabel}: <strong className="mono">{listenAddr}</strong>
+              </span>
+              <Chip tone="ok" data-testid="inbound-protocols-badge">
+                {t.toolbar.inboundProtocolsBadge}
+              </Chip>
             </span>
             <Button
               size="small"
@@ -467,6 +480,7 @@ export const Toolbar: React.FC = () => {
               {sysProxyOn ? t.toolbar.proxyToggleOn : t.toolbar.proxyToggleOff}
             </Button>
           </div>
+          <span className={styles.upstreamHint}>{t.toolbar.inboundProtocolsHint}</span>
 
           {hasProxyConflict && detectedSystemProxy ? (
             <div className={styles.proxyWarning} data-testid="proxy-conflict-banner">
@@ -521,12 +535,13 @@ export const Toolbar: React.FC = () => {
               ) : null}
             </div>
             {upstreamProxyUrl ? (
-              <span className={styles.upstreamOk}>
+              <span className={styles.upstreamOk} data-testid="upstream-proxy-redacted-status">
                 {t.toolbar.upstreamChainedOk(upstreamProxyUrl)}
               </span>
             ) : (
               <span className={styles.upstreamHint}>{t.toolbar.upstreamHint}</span>
             )}
+            <span className={styles.upstreamHint}>{t.toolbar.upstreamAuthNote}</span>
           </div>
 
           <span className={styles.upstreamLabel}>{t.toolbar.terminalCommandsTitle}</span>
@@ -544,6 +559,21 @@ export const Toolbar: React.FC = () => {
                 }
               >
                 {copiedId === "curltest" ? t.common.copied : t.common.copy}
+              </Button>
+            </div>
+            <div className={styles.snippetRow}>
+              <span className="mono">curl --socks5-hostname {listenAddr}</span>
+              <Button
+                size="small"
+                onClick={() =>
+                  void copySnippet(
+                    "sockstest",
+                    "SOCKS5",
+                    `curl --socks5-hostname ${listenAddr} http://example.com`,
+                  )
+                }
+              >
+                {copiedId === "sockstest" ? t.common.copied : t.common.copy}
               </Button>
             </div>
             <div className={styles.snippetRow}>

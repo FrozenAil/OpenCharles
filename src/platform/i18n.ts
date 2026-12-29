@@ -89,12 +89,15 @@ export interface Messages {
     proxyToggleOff: string;
     proxyToggleLiveWarning: string;
     proxyListenerLabel: string;
+    inboundProtocolsBadge: string;
+    inboundProtocolsHint: string;
     proxyConflictTitle: string;
     proxyConflictBody: (detected: string) => string;
     proxyUseDetectedBtn: (detected: string) => string;
     upstreamLabel: string;
     upstreamPlaceholder: string;
     upstreamHint: string;
+    upstreamAuthNote: string;
     upstreamChainedOk: (url: string) => string;
     upstreamSave: string;
     upstreamClear: string;
@@ -153,6 +156,9 @@ export interface Messages {
     ctxCompose: string;
     ctxCopyCurl: string;
     ctxCopyRedactedCurl: string;
+    ctxSetDiffBaseline: string;
+    ctxCompareWithBaseline: (id: number) => string;
+    ctxCompareRequests: string;
     ctxToggleFocus: (host: string) => string;
     ctxFocusHost: string;
     ctxUnfocusHost: string;
@@ -177,7 +183,9 @@ export interface Messages {
     listenerLabel: string;
     testCommandsLabel: string;
     copyCurlTest: string;
+    copySocksTest: string;
     copyOchRun: string;
+    inboundSocksNote: string;
     conflictTitle: string;
     conflictDesc: (detected: string) => string;
     chainNowBtn: (detected: string) => string;
@@ -203,6 +211,10 @@ export interface Messages {
     composeTitle: string;
     curl: string;
     curlTitle: string;
+    setBaseline: string;
+    baselineActive: (id: number) => string;
+    compare: string;
+    compareTitle: string;
     tunnelCardTitle: string;
     tunnelCardDesc: (host: string) => string;
     enableSslForHost: (host: string) => string;
@@ -232,8 +244,26 @@ export interface Messages {
     modeTree: string;
     modeSse: (count: number) => string;
     modeForm: string;
+    modeMultipart: string;
+    modeGraphql: string;
+    modeMsgpack: string;
     modeRaw: string;
     modeHex: string;
+    formTitle: (count: number) => string;
+    formFilterPlaceholder: string;
+    formDuplicateTag: (idx: number) => string;
+    multipartBoundary: (boundary: string, count: number) => string;
+    multipartTruncated: string;
+    multipartBinary: string;
+    multipartText: string;
+    multipartPreviewTruncated: string;
+    graphqlBatchItem: (idx: number) => string;
+    graphqlQueryLabel: string;
+    graphqlVariablesLabel: string;
+    graphqlNoVariables: string;
+    msgpackStats: (bytes: string, elements: number) => string;
+    msgpackViewTree: string;
+    msgpackViewJson: string;
     truncatedBanner: (size: string) => string;
     chunkedBanner: (size: string) => string;
     prevChunk: string;
@@ -317,6 +347,13 @@ export interface Messages {
     tabRewrite: string;
     tabBreakpoints: string;
     tabScripts: string;
+    tabBlockList: string;
+    tabAllowList: string;
+    tabNoCaching: string;
+    tabDnsSpoofing: string;
+    tabMirror: string;
+    tabReverseProxies: string;
+    tabClientCerts: string;
     tabThrottle: string;
     enablePrefix: (name: string) => string;
     toolMapLocal: string;
@@ -324,6 +361,13 @@ export interface Messages {
     toolRewrite: string;
     toolBreakpoints: string;
     toolScripts: string;
+    toolBlockList: string;
+    toolAllowList: string;
+    toolNoCaching: string;
+    toolDnsSpoofing: string;
+    toolMirror: string;
+    toolReverseProxies: string;
+    toolClientCerts: string;
     ruleName: string;
     ruleNamePlaceholder: string;
     hostPattern: string;
@@ -350,6 +394,104 @@ export interface Messages {
       th: number,
       warnCount: number,
     ) => string;
+    importReportTitle: string;
+    importCountSsl: string;
+    importCountMapLocal: string;
+    importCountMapRemote: string;
+    importCountRewrite: string;
+    importCountBreakpoints: string;
+    importCountThrottle: string;
+    importCountBlockList: string;
+    importCountAllowList: string;
+    importCountDnsSpoofing: string;
+    importCountNoCaching: string;
+    importCountMirror: string;
+    importCountReverseProxies: string;
+    importCountClientCerts: string;
+    importWarningsTitle: (count: number) => string;
+    testerBlockedBy: (id: string) => string;
+    testerAllowBlocked: string;
+    testerNoCaching: string;
+    testerDnsSpoof: (target: string) => string;
+    testerMirrorMatched: string;
+    testerClientCert: (id: string) => string;
+  };
+  classicTools: {
+    precedenceTitle: string;
+    precedenceDesc: string;
+    allowListInactiveHint: string;
+    allowListActiveHint: (count: number) => string;
+    actionLabel: string;
+    actionRejectStatus: string;
+    actionCloseConn: string;
+    statusCodeLabel: string;
+    blockMessageLabel: string;
+    allowUnmatchedActionLabel: string;
+    saveAllowSettings: string;
+    emptyList: string;
+    noCachingGlobalDesc: string;
+    noCachingOnlySelected: string;
+    noCachingHostPlaceholder: string;
+    saveNoCaching: string;
+    dnsHostLabel: string;
+    dnsAddrLabel: string;
+    dnsHint: string;
+    mirrorDirLabel: string;
+    mirrorPickDir: string;
+    mirrorMaxMbLabel: string;
+    mirrorMaxMbHint: string;
+    mirrorOnlySelected: string;
+    mirrorSaveSettings: string;
+    mirrorAddRuleTitle: string;
+    rpLocalPort: string;
+    rpRemoteScheme: string;
+    rpRemoteHost: string;
+    rpRemotePort: string;
+    rpPreserveHost: string;
+    rpLiveBound: (addr: string) => string;
+    rpBindError: (err: string) => string;
+    rpStopped: string;
+    rpRefreshStatus: string;
+    certHostLabel: string;
+    certPortLabel: string;
+    certPathLabel: string;
+    certKeyPathLabel: string;
+    certInlinePemLabel: string;
+    certKeyPemLabel: string;
+    certKeyWriteOnlyHint: string;
+    certKeyStoredBadge: string;
+    certPickFile: string;
+    certP12WarningTitle: string;
+    certP12GuideToggle: string;
+    certP12GuideDesc: string;
+    certP12CopyCmds: string;
+    certAddBtn: string;
+    certEditPreserveKeyNote: string;
+  };
+  flowDiff: {
+    title: string;
+    baselineLabel: string;
+    targetLabel: string;
+    swapBtn: string;
+    redactedToggle: string;
+    rawToggle: string;
+    prettyToggle: string;
+    tabHeaders: string;
+    tabRequestBody: string;
+    tabResponseBody: string;
+    sectionReqHeaders: string;
+    sectionResHeaders: string;
+    statusLabel: string;
+    durationLabel: string;
+    reqSizeLabel: string;
+    resSizeLabel: string;
+    diffAdded: string;
+    diffRemoved: string;
+    diffModified: string;
+    diffSame: string;
+    noHeadersDiff: string;
+    emptySelectHint: string;
+    truncatedNotice: (kb: number) => string;
   };
   scripts: {
     newScript: string;
@@ -511,6 +653,8 @@ export interface Messages {
     sslSaved: string;
     sslUnpinned: (host: string) => string;
     replayedFlow: (fromId: number, toId: number) => string;
+    diffBaselineSet: (id: number) => string;
+    diffBaselineCleared: string;
     exportDesktopHint: string;
   };
 }
@@ -569,13 +713,17 @@ const EN_US: Messages = {
     proxyToggleOff: "Enable Proxy",
     proxyToggleLiveWarning: "Live mode updates OS network proxy settings",
     proxyListenerLabel: "Listener",
+    inboundProtocolsBadge: "HTTP / HTTPS / SOCKS5",
+    inboundProtocolsHint:
+      "Single listener port auto-sniffs HTTP, HTTPS CONNECT, and SOCKS5 (0x05).",
     proxyConflictTitle: "External OS Proxy Detected",
     proxyConflictBody: (detected) =>
       `Another proxy (${detected}) is currently active on macOS. Pointing browsers here without chaining an upstream proxy can disconnect external traffic.`,
     proxyUseDetectedBtn: (detected) => `Use ${detected} as Upstream`,
     upstreamLabel: "Upstream Proxy URL (HTTP / SOCKS5)",
-    upstreamPlaceholder: "http://127.0.0.1:7897 or socks5://127.0.0.1:7897",
+    upstreamPlaceholder: "http://user:pass@127.0.0.1:7897 or socks5://user:pass@127.0.0.1:7897",
     upstreamHint: "Loopback targets (localhost, 127.0.0.1) bypass upstream automatically.",
+    upstreamAuthNote: "Passwords are stored securely and only displayed redacted (***).",
     upstreamChainedOk: (url) => `Chaining outbound traffic via ${url}`,
     upstreamSave: "Save",
     upstreamClear: "Clear",
@@ -634,6 +782,9 @@ const EN_US: Messages = {
     ctxCompose: "Compose…",
     ctxCopyCurl: "Copy as cURL",
     ctxCopyRedactedCurl: "Copy Redacted cURL",
+    ctxSetDiffBaseline: "Set Diff Baseline",
+    ctxCompareWithBaseline: (id) => `Compare with Baseline (#${id})`,
+    ctxCompareRequests: "Compare Requests…",
     ctxToggleFocus: (host) => `Toggle Focus: ${host}`,
     ctxFocusHost: "Focus Host",
     ctxUnfocusHost: "Unfocus Host",
@@ -660,7 +811,9 @@ const EN_US: Messages = {
     listenerLabel: "Proxy Listener",
     testCommandsLabel: "Verify capture in one second:",
     copyCurlTest: "Copy curl -x test",
+    copySocksTest: "Copy SOCKS5 test",
     copyOchRun: "Copy och run",
+    inboundSocksNote: "Single port accepts HTTP, HTTPS CONNECT, and SOCKS5 inbound traffic.",
     conflictTitle: "Existing OS proxy detected",
     conflictDesc: (detected) =>
       `macOS currently routes traffic through ${detected} (e.g. Clash). Chain it as an upstream proxy so external sites stay reachable.`,
@@ -688,6 +841,10 @@ const EN_US: Messages = {
     composeTitle: "Compose / Edit",
     curl: "cURL",
     curlTitle: "Copy as cURL",
+    setBaseline: "Baseline",
+    baselineActive: (id) => `Base #${id}`,
+    compare: "Compare",
+    compareTitle: "Compare two HTTP requests side by side",
     tunnelCardTitle: "Passthrough TLS Tunnel (Not Decrypted)",
     tunnelCardDesc: (host) =>
       `Enable SSL Proxying for ${host} to inspect HTTP headers, payloads, and AI traces.`,
@@ -718,8 +875,26 @@ const EN_US: Messages = {
     modeTree: "Tree",
     modeSse: (count) => `SSE Events (${count})`,
     modeForm: "Form",
+    modeMultipart: "Multipart",
+    modeGraphql: "GraphQL",
+    modeMsgpack: "MessagePack",
     modeRaw: "Raw",
     modeHex: "Hex",
+    formTitle: (count) => `${count} field(s) — duplicate keys & wire order preserved`,
+    formFilterPlaceholder: "Filter form fields…",
+    formDuplicateTag: (idx) => `dup #${idx}`,
+    multipartBoundary: (boundary, count) => `Boundary: --${boundary} · ${count} part(s)`,
+    multipartTruncated: "Part list truncated at 256 parts.",
+    multipartBinary: "Binary",
+    multipartText: "Text",
+    multipartPreviewTruncated: "(preview truncated to 4 KB)",
+    graphqlBatchItem: (idx) => `Op #${idx + 1}`,
+    graphqlQueryLabel: "Query / Operation",
+    graphqlVariablesLabel: "Variables (JSON)",
+    graphqlNoVariables: "No variables",
+    msgpackStats: (bytes, elements) => `${bytes} input · ${elements} decoded element(s)`,
+    msgpackViewTree: "Tree",
+    msgpackViewJson: "Pretty JSON",
     truncatedBanner: (size) =>
       `Stream exceeded 32 MB storage cap (total transferred: ${size}). Inspecting captured prefix.`,
     chunkedBanner: (size) =>
@@ -805,6 +980,13 @@ const EN_US: Messages = {
     tabRewrite: "Rewrite",
     tabBreakpoints: "Breakpoints",
     tabScripts: "Scripts (JS)",
+    tabBlockList: "Block List",
+    tabAllowList: "Allow List",
+    tabNoCaching: "No Caching",
+    tabDnsSpoofing: "DNS Spoofing",
+    tabMirror: "Mirror",
+    tabReverseProxies: "Reverse Proxies",
+    tabClientCerts: "Client Certs",
     tabThrottle: "Throttle…",
     enablePrefix: (name) => `Enable ${name}`,
     toolMapLocal: "Map Local",
@@ -812,6 +994,13 @@ const EN_US: Messages = {
     toolRewrite: "Rewrite",
     toolBreakpoints: "Breakpoints",
     toolScripts: "QuickJS Scripts",
+    toolBlockList: "Block List",
+    toolAllowList: "Allow List",
+    toolNoCaching: "No Caching",
+    toolDnsSpoofing: "DNS Spoofing",
+    toolMirror: "Mirror",
+    toolReverseProxies: "Reverse Proxies",
+    toolClientCerts: "Client Certificates (mTLS)",
     ruleName: "Rule Name",
     ruleNamePlaceholder: "Descriptive name",
     hostPattern: "Host Pattern",
@@ -831,6 +1020,108 @@ const EN_US: Messages = {
     loadingEditor: "Loading CodeMirror 6…",
     importSummary: (ssl, ml, mr, rw, bp, th, warnCount) =>
       `Imported: SSL +${ssl}, MapLocal +${ml}, MapRemote +${mr}, Rewrite +${rw} sets, Breakpoints +${bp}, Throttle +${th}${warnCount > 0 ? ` (${warnCount} note(s))` : ""}`,
+    importReportTitle: "Charles XML Import Report",
+    importCountSsl: "SSL Locations",
+    importCountMapLocal: "Map Local",
+    importCountMapRemote: "Map Remote",
+    importCountRewrite: "Rewrite Sets",
+    importCountBreakpoints: "Breakpoints",
+    importCountThrottle: "Throttle Hosts",
+    importCountBlockList: "Block List",
+    importCountAllowList: "Allow List",
+    importCountDnsSpoofing: "DNS Spoofing",
+    importCountNoCaching: "No Caching",
+    importCountMirror: "Mirror",
+    importCountReverseProxies: "Reverse Proxies",
+    importCountClientCerts: "Client Certs",
+    importWarningsTitle: (count) => `Warnings & Conversion Notes (${count})`,
+    testerBlockedBy: (id) => `Blocked(${id})`,
+    testerAllowBlocked: "Blocked(AllowList)",
+    testerNoCaching: "NoCaching",
+    testerDnsSpoof: (target) => `DNS→${target}`,
+    testerMirrorMatched: "Mirror",
+    testerClientCert: (id) => `mTLS(${id})`,
+  },
+  classicTools: {
+    precedenceTitle: "Priority: Block List > Allow List > Normal Pipeline",
+    precedenceDesc:
+      "Allow List only filters traffic when enabled AND non-empty. Block List rules always take precedence.",
+    allowListInactiveHint: "Allow List is currently pass-through (disabled or empty).",
+    allowListActiveHint: (count) => `Allow List filtering active (${count} rule(s) permitted).`,
+    actionLabel: "Action",
+    actionRejectStatus: "Reject with HTTP Status",
+    actionCloseConn: "Close Connection",
+    statusCodeLabel: "Status Code",
+    blockMessageLabel: "Response Message",
+    allowUnmatchedActionLabel: "Action for unmatched requests",
+    saveAllowSettings: "Save Policy",
+    emptyList: "No rules configured yet.",
+    noCachingGlobalDesc:
+      "Strips conditional request headers (If-Modified-Since / If-None-Match) and injects Cache-Control: no-cache, no-store, must-revalidate.",
+    noCachingOnlySelected: "Only apply No Caching to selected hosts",
+    noCachingHostPlaceholder: "*.api.example.com",
+    saveNoCaching: "Save No Caching",
+    dnsHostLabel: "Host / Wildcard",
+    dnsAddrLabel: "Target IPv4 / IPv6 / Hostname",
+    dnsHint: "Overrides TCP dial address only; preserves original HTTP Host header and TLS SNI.",
+    mirrorDirLabel: "Output Directory",
+    mirrorPickDir: "Browse…",
+    mirrorMaxMbLabel: "Max File Size (MiB)",
+    mirrorMaxMbHint: "Default 32 MiB · Hard cap 256 MiB (async non-blocking writes).",
+    mirrorOnlySelected: "Only mirror selected locations",
+    mirrorSaveSettings: "Save Mirror Settings",
+    mirrorAddRuleTitle: "Add Mirror Location Matcher",
+    rpLocalPort: "Local Port",
+    rpRemoteScheme: "Scheme",
+    rpRemoteHost: "Remote Host",
+    rpRemotePort: "Remote Port",
+    rpPreserveHost: "Preserve Host header",
+    rpLiveBound: (addr) => `Listening: ${addr}`,
+    rpBindError: (err) => `Bind error: ${err}`,
+    rpStopped: "Stopped",
+    rpRefreshStatus: "Refresh Status",
+    certHostLabel: "Host Glob",
+    certPortLabel: "Port (optional)",
+    certPathLabel: "Client Cert PEM Path",
+    certKeyPathLabel: "Private Key PEM Path (optional if combined)",
+    certInlinePemLabel: "Or Inline Cert PEM",
+    certKeyPemLabel: "Private Key PEM (write-only, never echoed)",
+    certKeyWriteOnlyHint:
+      "Private keys are write-only and never returned in plaintext from backend APIs.",
+    certKeyStoredBadge: "Key stored (masked)",
+    certPickFile: "Browse…",
+    certP12WarningTitle: "PKCS#12 (.p12 / .pfx) requires conversion to PEM first",
+    certP12GuideToggle: "How to convert .p12 / .pfx to PEM",
+    certP12GuideDesc:
+      "OpenCharles uses pure-Rust rustls/aws-lc-rs without OpenSSL. Convert your PKCS#12 bundle to PEM files before loading:",
+    certP12CopyCmds: "Copy openssl commands",
+    certAddBtn: "+ Save Client Cert",
+    certEditPreserveKeyNote: "Leave private key blank when editing to preserve the stored key.",
+  },
+  flowDiff: {
+    title: "Compare HTTP Requests",
+    baselineLabel: "Baseline (A):",
+    targetLabel: "Target (B):",
+    swapBtn: "Swap A ↔ B",
+    redactedToggle: "Redacted Diff",
+    rawToggle: "Raw",
+    prettyToggle: "Pretty JSON",
+    tabHeaders: "Headers",
+    tabRequestBody: "Request Body",
+    tabResponseBody: "Response Body",
+    sectionReqHeaders: "Request Headers Diff",
+    sectionResHeaders: "Response Headers Diff",
+    statusLabel: "Status",
+    durationLabel: "Duration Δ",
+    reqSizeLabel: "Req Size Δ",
+    resSizeLabel: "Res Size Δ",
+    diffAdded: "Added",
+    diffRemoved: "Removed",
+    diffModified: "Modified",
+    diffSame: "Same",
+    noHeadersDiff: "No headers recorded for either flow.",
+    emptySelectHint: "Select two captured flows to compare headers and payloads.",
+    truncatedNotice: (kb) => `Body diff capped at ${kb} KB per side for smooth rendering.`,
   },
   scripts: {
     newScript: "+ New Script",
@@ -998,6 +1289,8 @@ const EN_US: Messages = {
     sslSaved: "SSL Proxying settings saved",
     sslUnpinned: (host) => `Unpinned ${host} — MITM re-enabled`,
     replayedFlow: (fromId, toId) => `Replayed Flow #${fromId} -> #${toId}`,
+    diffBaselineSet: (id) => `Diff baseline set to Flow #${id}`,
+    diffBaselineCleared: "Diff baseline cleared",
     exportDesktopHint: "Session export available via opencharles desktop file dialog",
   },
 };
@@ -1056,13 +1349,16 @@ const ZH_CN: Messages = {
     proxyToggleOff: "启用代理",
     proxyToggleLiveWarning: "Live 模式将修改系统网络代理设置",
     proxyListenerLabel: "监听地址",
+    inboundProtocolsBadge: "HTTP / HTTPS / SOCKS5",
+    inboundProtocolsHint: "单端口自动嗅探 HTTP、HTTPS CONNECT 与 SOCKS5 (0x05) 入站协议。",
     proxyConflictTitle: "检测到系统已有其它代理",
     proxyConflictBody: (detected) =>
       `当前 macOS 系统代理指向 ${detected}（例如 Clash）。若未配置上游代理转发就直接接管，外网可能断连。`,
     proxyUseDetectedBtn: (detected) => `一键将 ${detected} 设为上游代理`,
     upstreamLabel: "上游代理地址 (HTTP / SOCKS5)",
-    upstreamPlaceholder: "http://127.0.0.1:7897 或 socks5://127.0.0.1:7897",
+    upstreamPlaceholder: "http://user:pass@127.0.0.1:7897 或 socks5://user:pass@127.0.0.1:7897",
     upstreamHint: "本地地址（localhost / 127.0.0.1）会自动直连绕过上游代理。",
+    upstreamAuthNote: "凭证密码安全持久化，界面仅回显脱敏结果（***）。",
     upstreamChainedOk: (url) => `已串联上游代理转发：${url}`,
     upstreamSave: "保存",
     upstreamClear: "清除",
@@ -1121,6 +1417,9 @@ const ZH_CN: Messages = {
     ctxCompose: "编辑重发…",
     ctxCopyCurl: "复制 cURL",
     ctxCopyRedactedCurl: "复制脱敏 cURL",
+    ctxSetDiffBaseline: "设为对比基准",
+    ctxCompareWithBaseline: (id) => `与基准对比 (#${id})`,
+    ctxCompareRequests: "对比请求…",
     ctxToggleFocus: (host) => `切换关注：${host}`,
     ctxFocusHost: "关注主机",
     ctxUnfocusHost: "取消关注",
@@ -1146,7 +1445,9 @@ const ZH_CN: Messages = {
     listenerLabel: "代理监听地址",
     testCommandsLabel: "一键测试抓包链路：",
     copyCurlTest: "复制 curl -x 测试命令",
+    copySocksTest: "复制 SOCKS5 测试命令",
     copyOchRun: "复制 och run 命令",
+    inboundSocksNote: "单端口同时接受 HTTP、HTTPS CONNECT 与 SOCKS5 入站流量。",
     conflictTitle: "检测到系统已有其它代理",
     conflictDesc: (detected) =>
       `系统当前已启用外部代理 ${detected}（如 Clash）。需配置上游代理转发，避免外网断连。`,
@@ -1173,6 +1474,10 @@ const ZH_CN: Messages = {
     composeTitle: "编辑并重发",
     curl: "cURL",
     curlTitle: "复制 cURL",
+    setBaseline: "设为基准",
+    baselineActive: (id) => `基准 #${id}`,
+    compare: "对比",
+    compareTitle: "并排对比两条 HTTP 请求",
     tunnelCardTitle: "直通 TLS 隧道（未解密）",
     tunnelCardDesc: (host) => `为 ${host} 启用 SSL 解密以查看 HTTP 请求头、正文与 AI 轨迹。`,
     enableSslForHost: (host) => `为 ${host} 启用 SSL 解密`,
@@ -1202,8 +1507,26 @@ const ZH_CN: Messages = {
     modeTree: "树形",
     modeSse: (count) => `SSE 事件 (${count})`,
     modeForm: "表单",
+    modeMultipart: "Multipart",
+    modeGraphql: "GraphQL",
+    modeMsgpack: "MessagePack",
     modeRaw: "原始",
     modeHex: "十六进制",
+    formTitle: (count) => `${count} 个字段 — 已保留重复键与原始顺序`,
+    formFilterPlaceholder: "筛选表单字段…",
+    formDuplicateTag: (idx) => `重复 #${idx}`,
+    multipartBoundary: (boundary, count) => `Boundary: --${boundary} · ${count} 个分片`,
+    multipartTruncated: "分片列表已在 256 个处截断。",
+    multipartBinary: "二进制",
+    multipartText: "文本",
+    multipartPreviewTruncated: "（预览已截断至 4 KB）",
+    graphqlBatchItem: (idx) => `操作 #${idx + 1}`,
+    graphqlQueryLabel: "Query / Operation",
+    graphqlVariablesLabel: "Variables (JSON)",
+    graphqlNoVariables: "无变量",
+    msgpackStats: (bytes, elements) => `输入 ${bytes} · 解码 ${elements} 个元素`,
+    msgpackViewTree: "树形",
+    msgpackViewJson: "格式化 JSON",
     truncatedBanner: (size) => `流超出 32 MB 存储上限（总传输：${size}），当前显示已捕获前缀。`,
     chunkedBanner: (size) => `大载荷（${size}）— 已启用 64 KB 分片窗口（禁用 AST 解析）`,
     prevChunk: "上 64 KB",
@@ -1287,6 +1610,13 @@ const ZH_CN: Messages = {
     tabRewrite: "重写规则",
     tabBreakpoints: "断点规则",
     tabScripts: "JS 脚本",
+    tabBlockList: "黑名单",
+    tabAllowList: "白名单",
+    tabNoCaching: "禁用缓存",
+    tabDnsSpoofing: "DNS 欺骗",
+    tabMirror: "镜像落盘",
+    tabReverseProxies: "反向代理",
+    tabClientCerts: "客户端证书",
     tabThrottle: "网络限速…",
     enablePrefix: (name) => `启用 ${name}`,
     toolMapLocal: "本地映射",
@@ -1294,6 +1624,13 @@ const ZH_CN: Messages = {
     toolRewrite: "重写规则",
     toolBreakpoints: "断点规则",
     toolScripts: "QuickJS 脚本",
+    toolBlockList: "黑名单 (Block List)",
+    toolAllowList: "白名单 (Allow List)",
+    toolNoCaching: "禁用缓存 (No Caching)",
+    toolDnsSpoofing: "DNS 欺骗 (DNS Spoofing)",
+    toolMirror: "镜像落盘 (Mirror)",
+    toolReverseProxies: "反向代理 (Reverse Proxies)",
+    toolClientCerts: "客户端证书 (mTLS)",
     ruleName: "规则名称",
     ruleNamePlaceholder: "输入规则名称",
     hostPattern: "主机匹配",
@@ -1313,6 +1650,106 @@ const ZH_CN: Messages = {
     loadingEditor: "正在加载 CodeMirror 6…",
     importSummary: (ssl, ml, mr, rw, bp, th, warnCount) =>
       `已导入：SSL +${ssl}，本地映射 +${ml}，远程映射 +${mr}，重写 +${rw} 组，断点 +${bp}，限速 +${th}${warnCount > 0 ? `（${warnCount} 条提示）` : ""}`,
+    importReportTitle: "Charles XML 导入报告",
+    importCountSsl: "SSL 规则",
+    importCountMapLocal: "本地映射",
+    importCountMapRemote: "远程映射",
+    importCountRewrite: "重写组",
+    importCountBreakpoints: "断点",
+    importCountThrottle: "限速主机",
+    importCountBlockList: "黑名单",
+    importCountAllowList: "白名单",
+    importCountDnsSpoofing: "DNS 欺骗",
+    importCountNoCaching: "禁用缓存",
+    importCountMirror: "镜像落盘",
+    importCountReverseProxies: "反向代理",
+    importCountClientCerts: "客户端证书",
+    importWarningsTitle: (count) => `警告与转换提示 (${count})`,
+    testerBlockedBy: (id) => `拦截(${id})`,
+    testerAllowBlocked: "白名单拦截",
+    testerNoCaching: "禁用缓存",
+    testerDnsSpoof: (target) => `DNS→${target}`,
+    testerMirrorMatched: "镜像命中",
+    testerClientCert: (id) => `mTLS(${id})`,
+  },
+  classicTools: {
+    precedenceTitle: "优先级：Block > Allow > Normal",
+    precedenceDesc: "白名单仅在启用且非空时过滤流量；黑名单规则始终优先生效。",
+    allowListInactiveHint: "当前白名单为透传状态（未启用或规则为空）。",
+    allowListActiveHint: (count) => `白名单过滤生效中（放行 ${count} 条规则）。`,
+    actionLabel: "动作",
+    actionRejectStatus: "返回指定 HTTP 状态码",
+    actionCloseConn: "直接关闭连接",
+    statusCodeLabel: "状态码",
+    blockMessageLabel: "响应消息",
+    allowUnmatchedActionLabel: "未匹配请求的拦截动作",
+    saveAllowSettings: "保存策略",
+    emptyList: "暂未配置规则。",
+    noCachingGlobalDesc:
+      "自动剥离条件请求头（If-Modified-Since / If-None-Match）并注入 Cache-Control: no-cache, no-store, must-revalidate。",
+    noCachingOnlySelected: "仅对指定主机禁用缓存",
+    noCachingHostPlaceholder: "*.api.example.com",
+    saveNoCaching: "保存禁用缓存设置",
+    dnsHostLabel: "主机 / 通配符",
+    dnsAddrLabel: "目标 IPv4 / IPv6 / 域名",
+    dnsHint: "仅覆盖上游 TCP 拨号地址，保持原始 HTTP Host 头与 TLS SNI 不变。",
+    mirrorDirLabel: "输出目录",
+    mirrorPickDir: "浏览…",
+    mirrorMaxMbLabel: "单文件上限 (MiB)",
+    mirrorMaxMbHint: "默认 32 MiB · 硬上限 256 MiB（后台异步无阻塞写入）。",
+    mirrorOnlySelected: "仅镜像指定位置",
+    mirrorSaveSettings: "保存镜像设置",
+    mirrorAddRuleTitle: "添加镜像匹配规则",
+    rpLocalPort: "本地端口",
+    rpRemoteScheme: "协议",
+    rpRemoteHost: "远程主机",
+    rpRemotePort: "远程端口",
+    rpPreserveHost: "保留原始 Host 头",
+    rpLiveBound: (addr) => `监听中：${addr}`,
+    rpBindError: (err) => `绑定失败：${err}`,
+    rpStopped: "未启动",
+    rpRefreshStatus: "刷新状态",
+    certHostLabel: "主机匹配",
+    certPortLabel: "端口（可选）",
+    certPathLabel: "客户端证书 PEM 路径",
+    certKeyPathLabel: "私钥 PEM 路径（合一 PEM 可留空）",
+    certInlinePemLabel: "或内联证书 PEM",
+    certKeyPemLabel: "私钥 PEM（只写，绝不明文回显）",
+    certKeyWriteOnlyHint: "私钥仅支持写入，后台接口绝不明文回显。",
+    certKeyStoredBadge: "已存储私钥（掩码）",
+    certPickFile: "浏览…",
+    certP12WarningTitle: "PKCS#12 (.p12 / .pfx) 需先转换为 PEM 格式",
+    certP12GuideToggle: "查看 .p12 / .pfx 转 PEM 命令",
+    certP12GuideDesc:
+      "OpenCharles 基于纯 Rust rustls/aws-lc-rs，不依赖 OpenSSL。请先用以下命令导出 PEM 证书与私钥：",
+    certP12CopyCmds: "复制 openssl 命令",
+    certAddBtn: "+ 保存客户端证书",
+    certEditPreserveKeyNote: "编辑已有规则时留空私钥即可保留原已存储私钥。",
+  },
+  flowDiff: {
+    title: "HTTP 请求对比 (Diff)",
+    baselineLabel: "基准请求 (A)：",
+    targetLabel: "目标请求 (B)：",
+    swapBtn: "交换 A ↔ B",
+    redactedToggle: "脱敏对比",
+    rawToggle: "原始",
+    prettyToggle: "格式化 JSON",
+    tabHeaders: "Headers 差异",
+    tabRequestBody: "请求体 Diff",
+    tabResponseBody: "响应体 Diff",
+    sectionReqHeaders: "请求头差异",
+    sectionResHeaders: "响应头差异",
+    statusLabel: "状态码",
+    durationLabel: "耗时差 Δ",
+    reqSizeLabel: "请求体 Δ",
+    resSizeLabel: "响应体 Δ",
+    diffAdded: "新增",
+    diffRemoved: "删除",
+    diffModified: "变更",
+    diffSame: "一致",
+    noHeadersDiff: "两条请求均无 Headers。",
+    emptySelectHint: "请选择两条已捕获请求以并排对比 Headers 与 Body。",
+    truncatedNotice: (kb) => `为保证流畅渲染，单侧 Body Diff 上限为 ${kb} KB。`,
   },
   scripts: {
     newScript: "+ 新建脚本",
@@ -1478,6 +1915,8 @@ const ZH_CN: Messages = {
     sslSaved: "SSL 解密设置已保存",
     sslUnpinned: (host) => `已解除 ${host} 绕过并重新启用 MITM`,
     replayedFlow: (fromId, toId) => `已重放请求 #${fromId} -> #${toId}`,
+    diffBaselineSet: (id) => `已将请求 #${id} 设为对比基准`,
+    diffBaselineCleared: "已清除对比基准",
     exportDesktopHint: "会话导出请使用桌面端文件对话框",
   },
 };
@@ -1518,6 +1957,15 @@ const ACTION_TITLES_ZH: Record<string, string> = {
   "tools.breakpointsRules": "断点规则…",
   "tools.throttle": "网络限速预设…",
   "tools.scripts": "JS 脚本编辑器 (QuickJS)…",
+  "tools.blockList": "黑名单规则 (Block List)…",
+  "tools.allowList": "白名单规则 (Allow List)…",
+  "tools.noCaching": "禁用缓存设置 (No Caching)…",
+  "tools.dnsSpoofing": "DNS 欺骗 (DNS Spoofing)…",
+  "tools.mirror": "镜像落盘 (Mirror)…",
+  "tools.reverseProxies": "反向代理 (Reverse Proxies)…",
+  "tools.clientCertificates": "客户端证书 (mTLS)…",
+  "flow.setDiffBaseline": "设为对比基准",
+  "flow.compareWithBaseline": "与对比基准比对…",
   "tools.certGuide": "根 CA 证书与手机配对二维码…",
   "io.importSession": "导入会话 / Charles XML…",
   "io.exportSession": "导出会话…",

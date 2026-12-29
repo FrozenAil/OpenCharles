@@ -63,6 +63,7 @@ interface SequenceRowViewProps {
   row: FlowRow;
   top: number;
   selected: boolean;
+  isBaseline: boolean;
   widths: Record<string, number>;
   totalWidth: number;
   mitmTitle: string;
@@ -77,6 +78,7 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
     row,
     top,
     selected,
+    isBaseline,
     widths,
     totalWidth,
     mitmTitle,
@@ -116,6 +118,11 @@ const SequenceRowView = React.memo<SequenceRowViewProps>(
       >
         <div className={clsx(styles.cell, "tabular mono")} style={{ width: widths.id }}>
           {row.id}
+          {isBaseline ? (
+            <span className={styles.badgeBaseline} data-testid="diff-baseline-badge">
+              BASE
+            </span>
+          ) : null}
         </div>
         <div className={clsx(styles.cell, methodClass)} style={{ width: widths.method }}>
           {row.method}
@@ -213,6 +220,9 @@ export const SequenceTable: React.FC = () => {
   const compact = useSessionStore((s) => s.compact);
   const viewportQuery = useSessionStore((s) => s.viewportQuery);
   const selectedFlowId = useSessionStore((s) => s.selectedFlowId);
+  const diffBaselineFlowId = useSessionStore((s) => s.diffBaselineFlowId);
+  const setDiffBaseline = useSessionStore((s) => s.setDiffBaseline);
+  const openFlowDiff = useSessionStore((s) => s.openFlowDiff);
   const ftsActive = useSessionStore((s) => s.ftsActive);
   const ftsMatchIds = useSessionStore((s) => s.ftsMatchIds);
   const liveTailEnabled = useSessionStore((s) => s.liveTailEnabled);
@@ -383,6 +393,28 @@ export const SequenceTable: React.FC = () => {
           label: t.navigator.ctxCopyRedactedCurl,
           onSelect: () => executeAction("flow.copyRedactedCurl"),
         },
+        { id: "sep-diff", separator: true },
+        {
+          id: "diff-base",
+          label: t.navigator.ctxSetDiffBaseline,
+          onSelect: () => {
+            if (menuState.row) {
+              setDiffBaseline(menuState.row.id);
+            }
+          },
+        },
+        {
+          id: "diff-compare",
+          label:
+            diffBaselineFlowId !== null && diffBaselineFlowId !== menuState.row.id
+              ? t.navigator.ctxCompareWithBaseline(diffBaselineFlowId)
+              : t.navigator.ctxCompareRequests,
+          onSelect: () => {
+            if (menuState.row) {
+              openFlowDiff(menuState.row.id, diffBaselineFlowId);
+            }
+          },
+        },
         { id: "sep", separator: true },
         {
           id: "focus",
@@ -504,6 +536,7 @@ export const SequenceTable: React.FC = () => {
                   row={row}
                   top={item.start}
                   selected={selectedFlowId === row.id}
+                  isBaseline={diffBaselineFlowId === row.id}
                   widths={colWidths}
                   totalWidth={totalWidth}
                   mitmTitle={t.navigator.mitmTitle}

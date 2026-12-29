@@ -50,7 +50,8 @@ export type ModalId =
   | "repeat-advanced"
   | "cert-guide"
   | "command-palette"
-  | "prompt-diff";
+  | "prompt-diff"
+  | "flow-diff";
 
 export interface SessionStoreState {
   initialized: boolean;
@@ -73,6 +74,8 @@ export interface SessionStoreState {
   structureHostFilter: string | null;
   promptDiffTargetFlowId: number | null;
   promptDiffBaseFlowId: number | null;
+  diffBaselineFlowId: number | null;
+  diffTargetFlowId: number | null;
   composeSourceFlowId: number | null;
   composeInitialCurl: string | null;
   toastMessage: string | null;
@@ -105,6 +108,8 @@ export interface SessionStoreState {
   openRulesDrawer: (tab?: RuleToolKindDto) => void;
   openComposeDrawer: (sourceFlowId?: number | null, curlText?: string | null) => void;
   openPromptDiff: (targetFlowId: number, baseFlowId?: number | null) => void;
+  setDiffBaseline: (flowId: number | null) => void;
+  openFlowDiff: (targetFlowId: number, baseFlowId?: number | null) => void;
   closeModal: () => void;
   selectFlow: (row: FlowRow | null) => void;
   setActiveInspectorTab: (tab: InspectorTabId) => void;
@@ -185,6 +190,8 @@ export const useSessionStore = create<SessionStoreState>()(
     structureHostFilter: null,
     promptDiffTargetFlowId: null,
     promptDiffBaseFlowId: null,
+    diffBaselineFlowId: null,
+    diffTargetFlowId: null,
     composeSourceFlowId: null,
     composeInitialCurl: null,
     toastMessage: null,
@@ -389,6 +396,32 @@ export const useSessionStore = create<SessionStoreState>()(
       });
     },
 
+    setDiffBaseline: (flowId) => {
+      set((s) => {
+        s.diffBaselineFlowId = flowId;
+      });
+      const toasts = getMessages(get().locale).toasts;
+      get().showToast(
+        flowId !== null ? toasts.diffBaselineSet(flowId) : toasts.diffBaselineCleared,
+      );
+    },
+
+    openFlowDiff: (targetFlowId, baseFlowId = null) => {
+      setContextKey("modalOpen", true);
+      setContextKey("composeOpen", false);
+      const effectiveBase =
+        baseFlowId !== null
+          ? baseFlowId
+          : get().diffBaselineFlowId !== null && get().diffBaselineFlowId !== targetFlowId
+            ? get().diffBaselineFlowId
+            : (get().snapshot.rows.find((r) => r.id !== targetFlowId)?.id ?? null);
+      set((s) => {
+        s.diffBaselineFlowId = effectiveBase;
+        s.diffTargetFlowId = targetFlowId;
+        s.activeModal = "flow-diff";
+      });
+    },
+
     closeModal: () => {
       setContextKey("modalOpen", false);
       setContextKey("composeOpen", false);
@@ -571,6 +604,8 @@ export const useSessionStore = create<SessionStoreState>()(
       set((s) => {
         s.selectedFlowId = null;
         s.selectedFlowRow = null;
+        s.diffBaselineFlowId = null;
+        s.diffTargetFlowId = null;
         s.ftsMatchIds = null;
         s.ftsActive = false;
         s.missedLiveCount = 0;
@@ -598,8 +633,10 @@ export const useSessionStore = create<SessionStoreState>()(
         set((s) => {
           s.hostStatus = status;
         });
-        if (status.upstreamProxyUrl) {
-          get().showToast(toasts.upstreamSaved(status.upstreamProxyUrl));
+        if (status.upstreamProxyRedacted ?? status.upstreamProxyUrl) {
+          get().showToast(
+            toasts.upstreamSaved(status.upstreamProxyRedacted ?? status.upstreamProxyUrl ?? ""),
+          );
         } else {
           get().showToast(toasts.upstreamCleared);
         }

@@ -148,3 +148,152 @@
   color: var(--och-text-primary);
   font-size: var(--och-fs-xs);
 }
+
+.railSectionLabel {
+  margin: 8px 6px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--och-text-faint);
+}
+
+.precedenceBanner {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--och-accent-primary);
+  background: var(--och-accent-bg);
+  color: var(--och-text-primary);
+  font-size: var(--och-fs-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.warnBanner {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--och-status-4xx);
+  background: var(--och-status-4xx-bg);
+  color: var(--och-status-4xx);
+  font-size: var(--och-fs-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.errorBanner {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--och-status-5xx);
+  background: var(--och-status-5xx-bg);
+  color: var(--och-status-5xx);
+  font-size: var(--och-fs-xs);
+  white-space: pre-wrap;
+}
+
+.infoCard {
+  padding: 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--och-border-hairline);
+  border-radius: 6px;
+  background: var(--och-bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--och-fs-xs);
+  color: var(--och-text-secondary);
+}
+
+.textareaInput {
+  width: 100%;
+  min-height: 68px;
+  padding: 6px 8px;
+  border: 1px solid var(--och-border-control);
+  border-radius: 6px;
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.codeBlock {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.statusBound {
+  color: var(--och-status-2xx);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+}
+
+.statusErr {
+  color: var(--och-status-5xx);
+  font-family: var(--och-font-mono);
+  font-size: var(--och-fs-xs);
+}
+
+.statusOff {
+  color: var(--och-text-faint);
+  font-size: var(--och-fs-xs);
+}
+
+.reportGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.reportStat {
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--och-border-hairline);
+  background: var(--och-bg-island);
+  color: var(--och-text-primary);
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: var(--och-fs-xs);
+}
+
+.reportWarnings {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: var(--och-status-4xx);
+  font-size: var(--och-fs-xs);
+  white-space: pre-wrap;
+}
+
+.emptyRow {
+  padding: 12px;
+  text-align: center;
+  color: var(--och-text-faint);
+  font-size: var(--och-fs-xs);
+}
+
+.inlineFieldRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fullSpan {
+  grid-column: 1 / -1;
+}

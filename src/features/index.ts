@@ -310,6 +310,72 @@ export function registerAllActions(): void {
     run: () => useSessionStore.getState().openRulesDrawer("scripts"),
   });
   registerAction({
+    id: "tools.blockList",
+    title: "Block List Rules…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("blockList"),
+  });
+  registerAction({
+    id: "tools.allowList",
+    title: "Allow List Rules…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("allowList"),
+  });
+  registerAction({
+    id: "tools.noCaching",
+    title: "No Caching Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("noCaching"),
+  });
+  registerAction({
+    id: "tools.dnsSpoofing",
+    title: "DNS Spoofing Rules…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("dnsSpoofing"),
+  });
+  registerAction({
+    id: "tools.mirror",
+    title: "Mirror Settings…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("mirror"),
+  });
+  registerAction({
+    id: "tools.reverseProxies",
+    title: "Reverse Proxies…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("reverseProxies"),
+  });
+  registerAction({
+    id: "tools.clientCertificates",
+    title: "Client Certificates (mTLS)…",
+    category: "Tools",
+    run: () => useSessionStore.getState().openRulesDrawer("clientCertificates"),
+  });
+  registerAction({
+    id: "flow.setDiffBaseline",
+    title: "Set Diff Baseline",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: () => {
+      const id = useSessionStore.getState().selectedFlowId;
+      if (id !== null) {
+        useSessionStore.getState().setDiffBaseline(id);
+      }
+    },
+  });
+  registerAction({
+    id: "flow.compareWithBaseline",
+    title: "Compare with Diff Baseline…",
+    category: "Flow",
+    when: "hasSelectedFlow",
+    run: () => {
+      const st = useSessionStore.getState();
+      if (st.selectedFlowId !== null) {
+        st.openFlowDiff(st.selectedFlowId, st.diffBaselineFlowId);
+      }
+    },
+  });
+  registerAction({
     id: "tools.certGuide",
     title: "Root CA & LAN Pairing QR…",
     category: "Tools",

@@ -77,7 +77,7 @@ pub fn build_har_1_2(details: &[FlowDetail]) -> Value {
             "version": "1.2",
             "creator": {
                 "name": "OpenCharles",
-                "version": "0.1.0",
+                "version": env!("CARGO_PKG_VERSION"),
             },
             "entries": entries,
         }

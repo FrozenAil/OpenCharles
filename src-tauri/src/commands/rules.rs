@@ -2,15 +2,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use och_core::HeaderPair;
+use och_host::ReverseProxyStatus;
 use och_rules::{CharlesImportReport, RuleEntry, RuleSetConfig, RuleTestResult, RuleToolKind, ThrottleConfig};
 use serde_json::json;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
 use crate::dto::{
-    BreakpointRuleDto, HeaderPairDto, MapLocalRuleDto, MapRemoteRuleDto, RewriteRuleDto,
-    RuleImportReportDto, RuleSetDto, RuleTestResultDto, RuleToolKindDto, ScriptRuleDto,
-    ThrottleConfigDto,
+    BreakpointRuleDto, HeaderPairDto, MapLocalRuleDto, MapRemoteRuleDto, ReverseProxyStatusDto,
+    RewriteRuleDto, RuleEntryDto, RuleImportReportDto, RuleSetDto, RuleTestResultDto,
+    RuleToolKindDto, ScriptRuleDto, ThrottleConfigDto,
 };
 use crate::error::IpcError;
 use crate::events::OchEvent;
@@ -151,6 +152,54 @@ pub async fn rules_upsert_script(
     upsert_entry(&state, RuleEntry::Script(rule.clone().into())).await?;
     emit_rules_changed(&app, &state).await;
     Ok(rule)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rules_upsert_entry(
+    app: AppHandle,
+    state: State<'_, DesktopHostState>,
+    entry: RuleEntryDto,
+) -> Result<RuleSetDto, IpcError> {
+    let core_entry: RuleEntry = entry.into();
+    let sync_rp = matches!(core_entry, RuleEntry::ReverseProxy(_));
+    upsert_entry(&state, core_entry).await?;
+    if sync_rp && let HostBackend::Embedded(host_arc) = state.backend() {
+        let guard = host_arc.read().await;
+        if let Some(host) = guard.as_ref() {
+            let _ = host.sync_reverse_proxies().await;
+        }
+    }
+    emit_rules_changed(&app, &state).await;
+    rules_list(state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reverse_proxy_statuses(
+    state: State<'_, DesktopHostState>,
+) -> Result<Vec<ReverseProxyStatusDto>, IpcError> {
+    match state.backend() {
+        HostBackend::Embedded(host_arc) => {
+            let guard = host_arc.read().await;
+            let Some(host) = guard.as_ref() else {
+                return Err(IpcError::io("host unavailable"));
+            };
+            let list = host.sync_reverse_proxies().await?;
+            Ok(list.into_iter().map(Into::into).collect())
+        }
+        HostBackend::Attached(client) => {
+            let val = client
+                .post_rpc_value("reverse_proxies_status", &json!({}))
+                .await?;
+            let list: Vec<ReverseProxyStatus> = val
+                .get("reverse_proxies")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            Ok(list.into_iter().map(Into::into).collect())
+        }
+    }
 }
 
 #[tauri::command]

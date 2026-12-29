@@ -229,7 +229,7 @@ impl DesktopHostState {
                     listen_sock.to_string(),
                     host.is_recording(),
                     host.allow_lan(),
-                    host.upstream_proxy_url(),
+                    host.upstream_proxy_redacted(),
                     detected_system_proxy,
                     &proxy_st,
                     &rules,
@@ -257,7 +257,8 @@ impl DesktopHostState {
                     .lock()
                     .detected_external_proxy(listen_sock);
                 let upstream_proxy_url = val
-                    .get("upstream_proxy_url")
+                    .get("upstream_proxy_redacted")
+                    .or_else(|| val.get("upstream_proxy_url"))
                     .and_then(|v| v.as_str())
                     .map(ToOwned::to_owned);
                 let recording = val
@@ -407,6 +408,37 @@ fn build_host_status_dto(
     } else {
         0
     };
+    let bl_active = if rules.block_list_enabled {
+        rules.block_list.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let al_active = if rules.allow_list_enabled {
+        rules.allow_list.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let nc_active = usize::from(rules.no_caching.enabled);
+    let dns_active = if rules.dns_spoofing.enabled {
+        rules.dns_spoofing.rules.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let mirror_active = usize::from(rules.mirror.enabled);
+    let rp_active = if rules.reverse_proxies_enabled {
+        rules.reverse_proxies.iter().filter(|r| r.enabled).count()
+    } else {
+        0
+    };
+    let cc_active = if rules.client_certificates_enabled {
+        rules
+            .client_certificates
+            .iter()
+            .filter(|r| r.enabled)
+            .count()
+    } else {
+        0
+    };
     let throttle_label = format_throttle_label(&rules.throttle);
     let throttle_preset = format_throttle_preset_slug(rules.throttle.default_profile.preset).to_string();
 
@@ -414,6 +446,7 @@ fn build_host_status_dto(
         listen_addr,
         recording,
         allow_lan,
+        upstream_proxy_redacted: upstream_proxy_url.clone(),
         upstream_proxy_url,
         detected_system_proxy,
         system_proxy_enabled: proxy_st.enabled,
@@ -424,7 +457,18 @@ fn build_host_status_dto(
         watchdog_active: proxy_st.watchdog_active,
         ssl_proxying_enabled: rules.ssl_proxying.enabled,
         mitm_host_count: rules.ssl_proxying.include.len() as u32,
-        active_rules_count: (ml_active + mr_active + rw_active + bp_active + sc_active) as u32,
+        active_rules_count: (ml_active
+            + mr_active
+            + rw_active
+            + bp_active
+            + sc_active
+            + bl_active
+            + al_active
+            + nc_active
+            + dns_active
+            + mirror_active
+            + rp_active
+            + cc_active) as u32,
         map_local_active_count: ml_active as u32,
         map_remote_active_count: mr_active as u32,
         rewrite_active_count: rw_active as u32,
