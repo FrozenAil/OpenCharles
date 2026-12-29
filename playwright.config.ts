@@ -21,7 +21,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm dev --host 127.0.0.1 --port 1420",
+    command: "corepack pnpm dev --host 127.0.0.1 --port 1420",
+    env: {
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+    },
     url: "http://127.0.0.1:1420",
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,

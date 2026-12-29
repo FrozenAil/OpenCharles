@@ -4,9 +4,9 @@
   "version": "0.2.0",
   "identifier": "dev.opencharles.desktop",
   "build": {
-    "beforeDevCommand": "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm dev",
+    "beforeDevCommand": "corepack pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm build",
+    "beforeBuildCommand": "corepack pnpm build",
     "frontendDist": "../dist"
   },
   "app": {
