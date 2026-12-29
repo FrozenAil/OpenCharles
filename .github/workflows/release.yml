@@ -32,7 +32,7 @@ jobs:
             archive_ext: tar.gz
             artifact_name: opencharles-aarch64-apple-darwin
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             bundles: dmg,app
             archive_ext: tar.gz
             artifact_name: opencharles-x86_64-apple-darwin
