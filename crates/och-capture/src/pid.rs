@@ -480,12 +480,9 @@ mod platform {
     ) -> Option<u32> {
         let inode = find_tcp_inode(client_addr, server_local_addr)?;
         let target = format!("socket:[{inode}]");
-        for &pid in pids {
-            if pid_has_fd_target(pid, &target) {
-                return Some(pid);
-            }
-        }
-        None
+        pids.iter()
+            .find(|&&pid| pid_has_fd_target(pid, &target))
+            .copied()
     }
 
     pub(super) fn scan_all_pids(

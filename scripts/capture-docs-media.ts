@@ -1,8 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { expect, webkit, type Locator, type Page } from "@playwright/test";
+
+const require = createRequire(import.meta.url);
 
 type ClickOptions = Parameters<Locator["click"]>[0];
 type CalibratedClick = (locator: Locator, options?: ClickOptions) => Promise<void>;
@@ -183,19 +186,14 @@ function ensureDistBuilt(): void {
 }
 
 function startPreviewServer(port: number): ChildProcess {
+  const viteCliEntry = path.join(
+    path.dirname(require.resolve("vite/package.json")),
+    "bin",
+    "vite.js",
+  );
   return spawn(
-    "corepack",
-    [
-      "pnpm",
-      "exec",
-      "vite",
-      "preview",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--strictPort",
-    ],
+    process.execPath,
+    [viteCliEntry, "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
     {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },

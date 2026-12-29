@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { prepareSidecars } from "./prepare-sidecars.ts";
+
+const require = createRequire(import.meta.url);
 
 const cargoBin = path.join(os.homedir(), ".cargo", "bin");
 const env: NodeJS.ProcessEnv = {
@@ -75,7 +78,8 @@ async function main(): Promise<void> {
 
   let code = 1;
   try {
-    code = await run("corepack", ["pnpm", "exec", "tauri", ...args]);
+    const tauriCliEntry = require.resolve("@tauri-apps/cli/tauri.js");
+    code = await run(process.execPath, [tauriCliEntry, ...args]);
   } finally {
     if (guardUnixStandaloneOch) {
       if (backedUpStandalone && fs.existsSync(backupOchPath)) {

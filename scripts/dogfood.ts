@@ -1,9 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { generateIcons, renderOpenCharlesRgba } from "./gen-icons.ts";
 import { prepareSidecars } from "./prepare-sidecars.ts";
+
+const require = createRequire(import.meta.url);
 
 export interface DogfoodOptions {
   dryRun: boolean;
@@ -300,10 +303,9 @@ async function buildAndInstallDogfood(report: DogfoodReport, opts: DogfoodOption
 
   let code = 1;
   try {
-    code = await runInherit("corepack", [
-      "pnpm",
-      "exec",
-      "tauri",
+    const tauriCliEntry = require.resolve("@tauri-apps/cli/tauri.js");
+    code = await runInherit(process.execPath, [
+      tauriCliEntry,
       "build",
       "--bundles",
       "app",
