@@ -88,6 +88,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 
 | Crate | Version | License | Notes |
 | :--- | :--- | :--- | :--- |
+| `Inflector` | `0.11.4` | `BSD-2-Clause` |  |
 | `addr2line` | `0.26.1` | `Apache-2.0 OR MIT` |  |
 | `adler2` | `2.0.1` | `0BSD OR MIT OR Apache-2.0` |  |
 | `aho-corasick` | `1.1.5` | `Unlicense OR MIT` |  |
@@ -148,9 +149,9 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `cairo-rs` | `0.22.11` | `MIT` |  |
 | `cairo-sys-rs` | `0.22.9` | `MIT` |  |
 | `camino` | `1.2.6` | `MIT OR Apache-2.0` |  |
+| `cargo-platform` | `0.3.3` | `MIT OR Apache-2.0` |  |
 | `cargo_metadata` | `0.23.1` | `MIT` |  |
 | `cargo_toml` | `1.0.1` | `Apache-2.0 OR MIT` |  |
-| `cargo-platform` | `0.3.3` | `MIT OR Apache-2.0` |  |
 | `cc` | `1.15.0` | `MIT OR Apache-2.0` |  |
 | `cesu8` | `1.1.0` | `Apache-2.0/MIT` |  |
 | `cfb` | `0.14.0` | `MIT` |  |
@@ -170,11 +171,11 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `const-oid` | `0.10.3` | `Apache-2.0 OR MIT` |  |
 | `constant_time_eq` | `0.6.2` | `CC0-1.0 OR MIT-0 OR Apache-2.0` |  |
 | `cookie` | `0.18.4` | `MIT OR Apache-2.0` |  |
-| `core_detect` | `1.0.0` | `MIT/Apache-2.0` |  |
 | `core-foundation` | `0.10.1` | `MIT OR Apache-2.0` |  |
 | `core-foundation-sys` | `0.8.7` | `MIT OR Apache-2.0` |  |
 | `core-graphics` | `0.25.0` | `MIT OR Apache-2.0` |  |
 | `core-graphics-types` | `0.2.0` | `MIT OR Apache-2.0` |  |
+| `core_detect` | `1.0.0` | `MIT/Apache-2.0` |  |
 | `cpp_demangle` | `0.5.1` | `MIT OR Apache-2.0` |  |
 | `cpufeatures` | `0.2.17` | `MIT OR Apache-2.0` |  |
 | `cpufeatures` | `0.3.2` | `MIT OR Apache-2.0` |  |
@@ -230,8 +231,8 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `dunce` | `1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` |  |
 | `dyn-clone` | `1.0.20` | `MIT OR Apache-2.0` |  |
 | `either` | `1.19.0` | `MIT OR Apache-2.0` |  |
-| `embed_plist` | `1.2.2` | `MIT OR Apache-2.0` |  |
 | `embed-resource` | `3.0.12` | `MIT` |  |
+| `embed_plist` | `1.2.2` | `MIT OR Apache-2.0` |  |
 | `embedded-io` | `0.4.0` | `MIT OR Apache-2.0` |  |
 | `embedded-io` | `0.6.1` | `MIT OR Apache-2.0` |  |
 | `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` |  |
@@ -330,11 +331,10 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `indexmap` | `1.9.3` | `Apache-2.0 OR MIT` |  |
 | `indexmap` | `2.15.0` | `Apache-2.0 OR MIT` |  |
 | `infer` | `0.22.0` | `MIT` |  |
-| `Inflector` | `0.11.4` | `BSD-2-Clause` |  |
 | `ipnet` | `2.12.3` | `MIT OR Apache-2.0` |  |
-| `is_terminal_polyfill` | `1.70.2` | `MIT OR Apache-2.0` |  |
 | `is-docker` | `0.2.0` | `MIT` |  |
 | `is-wsl` | `0.4.0` | `MIT` |  |
+| `is_terminal_polyfill` | `1.70.2` | `MIT OR Apache-2.0` |  |
 | `itertools` | `0.14.0` | `MIT OR Apache-2.0` |  |
 | `itertools` | `0.15.0` | `MIT OR Apache-2.0` |  |
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` |  |
@@ -395,12 +395,12 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `nom` | `7.1.3` | `MIT` |  |
 | `nom` | `8.0.0` | `MIT` |  |
 | `nu-ansi-term` | `0.50.3` | `MIT` |  |
-| `num_enum` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` |  |
-| `num_enum_derive` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` |  |
 | `num-bigint` | `0.4.8` | `MIT OR Apache-2.0` |  |
 | `num-conv` | `0.2.2` | `MIT OR Apache-2.0` |  |
 | `num-integer` | `0.1.47` | `MIT OR Apache-2.0` |  |
 | `num-traits` | `0.2.19` | `MIT OR Apache-2.0` |  |
+| `num_enum` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` |  |
+| `num_enum_derive` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` |  |
 | `objc2` | `0.6.5` | `MIT` |  |
 | `objc2-app-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` |  |
 | `objc2-cloud-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` |  |
@@ -497,9 +497,9 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `rquickjs-core` | `0.15.0` | `MIT` |  |
 | `rquickjs-sys` | `0.15.0` | `MIT` |  |
 | `rusqlite` | `0.44.0` | `MIT` |  |
-| `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` |  |
 | `rustc-demangle` | `0.1.28` | `MIT/Apache-2.0` |  |
 | `rustc-hash` | `2.1.5` | `Apache-2.0 OR MIT` |  |
+| `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` |  |
 | `rusticata-macros` | `4.1.0` | `MIT/Apache-2.0` |  |
 | `rustix` | `1.1.7` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` |  |
 | `rustix-linux-procfs` | `0.1.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` |  |
@@ -516,6 +516,8 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `selectors` | `0.41.0` | `MPL-2.0` |  |
 | `semver` | `1.0.28` | `MIT OR Apache-2.0` |  |
 | `serde` | `1.0.230` | `MIT OR Apache-2.0` |  |
+| `serde-untagged` | `0.1.9` | `MIT OR Apache-2.0` |  |
+| `serde-value` | `0.7.0` | `MIT` |  |
 | `serde_core` | `1.0.230` | `MIT OR Apache-2.0` |  |
 | `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` |  |
 | `serde_derive_internals` | `0.29.1` | `MIT OR Apache-2.0` |  |
@@ -525,8 +527,6 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` |  |
 | `serde_with` | `3.25.0` | `MIT OR Apache-2.0` |  |
 | `serde_with_macros` | `3.25.0` | `MIT OR Apache-2.0` |  |
-| `serde-untagged` | `0.1.9` | `MIT OR Apache-2.0` |  |
-| `serde-value` | `0.7.0` | `MIT` |  |
 | `serialize-to-javascript` | `0.1.2` | `MIT OR Apache-2.0` |  |
 | `serialize-to-javascript-impl` | `0.1.2` | `MIT OR Apache-2.0` |  |
 | `servo_arc` | `0.5.0` | `MIT OR Apache-2.0` |  |
@@ -636,14 +636,14 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `untrusted` | `0.9.0` | `ISC` |  |
 | `url` | `2.5.9` | `MIT OR Apache-2.0` |  |
 | `urlpattern` | `0.6.0` | `MIT` |  |
-| `utf_types` | `1.0.0` | `Apache-2.0 OR MIT` |  |
 | `utf8_iter` | `1.1.0` | `Apache-2.0 OR MIT` |  |
 | `utf8parse` | `0.2.2` | `Apache-2.0 OR MIT` |  |
+| `utf_types` | `1.0.0` | `Apache-2.0 OR MIT` |  |
 | `uuid` | `1.30.0` | `Apache-2.0 OR MIT` |  |
 | `valuable` | `0.1.1` | `MIT` |  |
 | `vcpkg` | `0.2.15` | `MIT/Apache-2.0` |  |
-| `version_check` | `0.9.5` | `MIT/Apache-2.0` |  |
 | `version-compare` | `0.2.2` | `MIT` |  |
+| `version_check` | `0.9.5` | `MIT/Apache-2.0` |  |
 | `vswhom` | `0.1.0` | `MIT` |  |
 | `vswhom-sys` | `0.1.3` | `MIT` |  |
 | `walkdir` | `2.5.1` | `Unlicense/MIT` |  |
@@ -684,9 +684,9 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `wayland-protocols-wlr` | `0.3.12` | `MIT` |  |
 | `wayland-scanner` | `0.31.11` | `MIT` |  |
 | `wayland-sys` | `0.31.11` | `MIT` |  |
-| `web_atoms` | `0.3.0` | `MIT OR Apache-2.0` |  |
 | `web-sys` | `0.3.108` | `MIT OR Apache-2.0` |  |
 | `web-time` | `1.1.0` | `MIT OR Apache-2.0` |  |
+| `web_atoms` | `0.3.0` | `MIT OR Apache-2.0` |  |
 | `webkit2gtk` | `3.1.0` | `MIT` |  |
 | `webkit2gtk-sys` | `3.1.0` | `MIT` |  |
 | `webpki-roots` | `1.0.12` | `CDLA-Permissive-2.0` |  |
@@ -700,21 +700,6 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `winapi-x86_64-pc-windows-gnu` | `0.4.0` | `MIT/Apache-2.0` |  |
 | `window-vibrancy` | `0.8.1` | `Apache-2.0 OR MIT` |  |
 | `windows` | `0.62.2` | `MIT OR Apache-2.0` |  |
-| `windows_aarch64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_aarch64_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_i686_gnu` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_i686_gnu` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_i686_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_i686_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_i686_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_gnu` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_gnu` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
-| `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
 | `windows-collections` | `0.3.2` | `MIT OR Apache-2.0` |  |
 | `windows-core` | `0.62.2` | `MIT OR Apache-2.0` |  |
 | `windows-future` | `0.3.2` | `MIT OR Apache-2.0` |  |
@@ -733,6 +718,21 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `windows-targets` | `0.52.6` | `MIT OR Apache-2.0` |  |
 | `windows-threading` | `0.2.1` | `MIT OR Apache-2.0` |  |
 | `windows-version` | `0.1.7` | `MIT OR Apache-2.0` |  |
+| `windows_aarch64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_aarch64_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_i686_gnu` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_i686_gnu` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_i686_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_i686_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_i686_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_gnu` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_gnu` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` |  |
+| `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` |  |
 | `winnow` | `1.0.5` | `MIT` |  |
 | `winreg` | `0.56.0` | `MIT` |  |
 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` |  |
@@ -822,7 +822,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `@oxc-project/types` | `0.164.0` | `MIT` |  |
 | `@oxfmt/binding-android-arm-eabi` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
 | `@oxfmt/binding-android-arm64` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
-| `@oxfmt/binding-darwin-arm64` | `0.74.0` | `MIT` |  |
+| `@oxfmt/binding-darwin-arm64` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
 | `@oxfmt/binding-darwin-x64` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
 | `@oxfmt/binding-freebsd-x64` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
 | `@oxfmt/binding-linux-arm-gnueabihf` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
@@ -841,7 +841,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `@oxfmt/binding-win32-x64-msvc` | `0.74.0` | `MIT` | optional platform binary (oxfmt) |
 | `@oxlint/binding-android-arm-eabi` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
 | `@oxlint/binding-android-arm64` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
-| `@oxlint/binding-darwin-arm64` | `1.99.0` | `MIT` |  |
+| `@oxlint/binding-darwin-arm64` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
 | `@oxlint/binding-darwin-x64` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
 | `@oxlint/binding-freebsd-x64` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
 | `@oxlint/binding-linux-arm-gnueabihf` | `1.99.0` | `MIT` | optional platform binary (oxlint) |
@@ -861,7 +861,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `@playwright/test` | `1.66.1` | `Apache-2.0` |  |
 | `@rolldown/binding-android-arm-eabi` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
 | `@rolldown/binding-android-arm64` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
-| `@rolldown/binding-darwin-arm64` | `1.6.0` | `MIT` |  |
+| `@rolldown/binding-darwin-arm64` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
 | `@rolldown/binding-darwin-x64` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
 | `@rolldown/binding-freebsd-x64` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
 | `@rolldown/binding-linux-arm-gnueabihf` | `1.6.0` | `MIT` | optional platform binary (rolldown) |
@@ -880,7 +880,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `@tanstack/virtual-core` | `3.22.2` | `MIT` |  |
 | `@tauri-apps/api` | `2.13.0` | `Apache-2.0 OR MIT` |  |
 | `@tauri-apps/cli` | `2.13.1` | `Apache-2.0 OR MIT` |  |
-| `@tauri-apps/cli-darwin-arm64` | `2.13.1` | `Apache-2.0 OR MIT` |  |
+| `@tauri-apps/cli-darwin-arm64` | `2.13.1` | `Apache-2.0 OR MIT` | optional platform binary (@tauri-apps/cli) |
 | `@tauri-apps/cli-darwin-x64` | `2.13.1` | `Apache-2.0 OR MIT` | optional platform binary (@tauri-apps/cli) |
 | `@tauri-apps/cli-linux-arm-gnueabihf` | `2.13.1` | `Apache-2.0 OR MIT` | optional platform binary (@tauri-apps/cli) |
 | `@tauri-apps/cli-linux-arm64-gnu` | `2.13.1` | `Apache-2.0 OR MIT` | optional platform binary (@tauri-apps/cli) |
@@ -926,7 +926,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `estree-walker` | `3.0.3` | `MIT` |  |
 | `expect-type` | `1.4.0` | `Apache-2.0` |  |
 | `fdir` | `6.5.0` | `MIT` |  |
-| `fsevents` | `2.3.3` | `MIT` |  |
+| `fsevents` | `2.3.3` | `MIT` | optional platform dependency |
 | `html-encoding-sniffer` | `7.0.0` | `MIT` |  |
 | `immer` | `11.2.26` | `MIT` |  |
 | `is-potential-custom-element-name` | `1.0.1` | `MIT` |  |
@@ -934,7 +934,7 @@ Whenever a dependency offers an `OR` dual/multi-license choice, OpenCharles elec
 | `jsdom` | `30.1.3` | `MIT` |  |
 | `lightningcss` | `1.33.0` | `MPL-2.0` |  |
 | `lightningcss-android-arm64` | `1.33.0` | `MPL-2.0` | optional platform binary (lightningcss) |
-| `lightningcss-darwin-arm64` | `1.33.0` | `MPL-2.0` |  |
+| `lightningcss-darwin-arm64` | `1.33.0` | `MPL-2.0` | optional platform binary (lightningcss) |
 | `lightningcss-darwin-x64` | `1.33.0` | `MPL-2.0` | optional platform binary (lightningcss) |
 | `lightningcss-freebsd-x64` | `1.33.0` | `MPL-2.0` | optional platform binary (lightningcss) |
 | `lightningcss-linux-arm-gnueabihf` | `1.33.0` | `MPL-2.0` | optional platform binary (lightningcss) |

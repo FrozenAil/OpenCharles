@@ -11,6 +11,15 @@ export interface LicenseEntry {
   note?: string;
 }
 
+export interface NpmPackageMetadata {
+  license: string;
+  repository: string | null;
+}
+
+export function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 const APPROVED_LICENSES = new Set<string>([
   "MIT",
   "MIT-0",
@@ -198,7 +207,8 @@ interface CargoLockPkg {
 }
 
 export function parseCargoLockExternalPackages(lockText: string): CargoLockPkg[] {
-  const blocks = lockText.split("[[package]]").slice(1);
+  const normalized = lockText.replace(/\r\n/g, "\n");
+  const blocks = normalized.split("[[package]]").slice(1);
   const out: CargoLockPkg[] = [];
   for (const block of blocks) {
     const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(block);
@@ -281,17 +291,18 @@ function collectCargoLicenses(repoRoot: string): LicenseEntry[] {
     throw new Error(`Cargo packages missing SPDX license metadata: ${unresolved.join(", ")}`);
   }
 
-  entries.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  entries.sort((a, b) => compareStrings(a.name, b.name) || compareStrings(a.version, b.version));
   return entries;
 }
 
 export function parsePnpmLockPackages(lockText: string): Array<{ name: string; version: string }> {
-  const pkgHeaderIdx = lockText.indexOf("\npackages:\n");
+  const normalized = lockText.replace(/\r\n/g, "\n");
+  const pkgHeaderIdx = normalized.indexOf("\npackages:\n");
   if (pkgHeaderIdx < 0) {
     throw new Error("Could not find packages: section in pnpm-lock.yaml");
   }
-  const snapHeaderIdx = lockText.indexOf("\nsnapshots:\n", pkgHeaderIdx);
-  const section = lockText.slice(
+  const snapHeaderIdx = normalized.indexOf("\nsnapshots:\n", pkgHeaderIdx);
+  const section = normalized.slice(
     pkgHeaderIdx,
     snapHeaderIdx > pkgHeaderIdx ? snapHeaderIdx : undefined,
   );
@@ -349,12 +360,78 @@ function extractNpmRepo(pj: PackageJsonLite): string | null {
   return raw.replace(/^git\+/, "").replace(/\.git$/, "");
 }
 
+export function classifyOptionalNpmPackage(name: string): {
+  note: string;
+  parentName?: string;
+  explicitLicense?: string;
+} | null {
+  for (const [prefix, parentName] of OPTIONAL_NPM_FALLBACK_LICENSES) {
+    if (name.startsWith(prefix)) {
+      return {
+        note: `optional platform binary (${parentName})`,
+        parentName,
+      };
+    }
+  }
+  const explicitLicense = EXPLICIT_NPM_FALLBACK_LICENSES[name];
+  if (explicitLicense) {
+    return {
+      note: "optional platform dependency",
+      explicitLicense,
+    };
+  }
+  return null;
+}
+
+export function resolveNpmLicenseEntry(
+  lp: { name: string; version: string },
+  installedByKey: ReadonlyMap<string, NpmPackageMetadata>,
+  installedByName: ReadonlyMap<string, NpmPackageMetadata>,
+): LicenseEntry | null {
+  const key = `${lp.name}@${lp.version}`;
+  const installed = installedByKey.get(key);
+  const optionalMeta = classifyOptionalNpmPackage(lp.name);
+  let info = installed;
+
+  if (optionalMeta?.parentName) {
+    const parentInfo = installedByName.get(optionalMeta.parentName);
+    if (parentInfo) {
+      if (installed && !evaluateSpdxExpression(installed.license).allowed) {
+        throw new Error(`Disallowed or unknown npm license for ${key}: "${installed.license}"`);
+      }
+      info = parentInfo;
+    }
+  } else if (optionalMeta?.explicitLicense) {
+    if (installed && !evaluateSpdxExpression(installed.license).allowed) {
+      throw new Error(`Disallowed or unknown npm license for ${key}: "${installed.license}"`);
+    }
+    info = { license: optionalMeta.explicitLicense, repository: null };
+  }
+
+  if (!info) {
+    return null;
+  }
+
+  const evalRes = evaluateSpdxExpression(info.license);
+  if (!evalRes.allowed) {
+    throw new Error(`Disallowed or unknown npm license for ${key}: "${info.license}"`);
+  }
+
+  return {
+    name: lp.name,
+    version: lp.version,
+    license: info.license,
+    repository: info.repository,
+    note: optionalMeta?.note,
+  };
+}
+
 function collectNpmLicenses(repoRoot: string): LicenseEntry[] {
   const lockText = fs.readFileSync(path.join(repoRoot, "pnpm-lock.yaml"), "utf8");
   const lockPkgs = parsePnpmLockPackages(lockText);
 
-  const installedByKey = new Map<string, { license: string; repository: string | null }>();
-  const installedByName = new Map<string, { license: string; repository: string | null }>();
+  const installedByKey = new Map<string, NpmPackageMetadata>();
+  const installedByName = new Map<string, NpmPackageMetadata>();
 
   const registerPkgJson = (pjPath: string): void => {
     if (!fs.existsSync(pjPath)) {
@@ -381,7 +458,10 @@ function collectNpmLicenses(repoRoot: string): LicenseEntry[] {
 
   const pnpmDir = path.join(repoRoot, "node_modules", ".pnpm");
   if (fs.existsSync(pnpmDir)) {
-    for (const entry of fs.readdirSync(pnpmDir, { withFileTypes: true })) {
+    const pnpmEntries = fs
+      .readdirSync(pnpmDir, { withFileTypes: true })
+      .sort((a, b) => compareStrings(a.name, b.name));
+    for (const entry of pnpmEntries) {
       if (!entry.isDirectory()) {
         continue;
       }
@@ -389,10 +469,16 @@ function collectNpmLicenses(repoRoot: string): LicenseEntry[] {
       if (!fs.existsSync(nm)) {
         continue;
       }
-      for (const sub of fs.readdirSync(nm, { withFileTypes: true })) {
+      const nmEntries = fs
+        .readdirSync(nm, { withFileTypes: true })
+        .sort((a, b) => compareStrings(a.name, b.name));
+      for (const sub of nmEntries) {
         if (sub.name.startsWith("@") && sub.isDirectory()) {
           const scopeDir = path.join(nm, sub.name);
-          for (const scoped of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+          const scopedEntries = fs
+            .readdirSync(scopeDir, { withFileTypes: true })
+            .sort((a, b) => compareStrings(a.name, b.name));
+          for (const scoped of scopedEntries) {
             registerPkgJson(path.join(scopeDir, scoped.name, "package.json"));
           }
         } else {
@@ -406,55 +492,19 @@ function collectNpmLicenses(repoRoot: string): LicenseEntry[] {
   const unresolved: string[] = [];
 
   for (const lp of lockPkgs) {
-    const key = `${lp.name}@${lp.version}`;
-    let info = installedByKey.get(key);
-    let note: string | undefined;
-
-    if (!info) {
-      for (const [prefix, parentName] of OPTIONAL_NPM_FALLBACK_LICENSES) {
-        if (lp.name.startsWith(prefix)) {
-          const parentInfo = installedByName.get(parentName);
-          if (parentInfo) {
-            info = parentInfo;
-            note = `optional platform binary (${parentName})`;
-          }
-          break;
-        }
-      }
-    }
-
-    if (!info) {
-      const explicitLic = EXPLICIT_NPM_FALLBACK_LICENSES[lp.name];
-      if (explicitLic) {
-        info = { license: explicitLic, repository: null };
-        note = "optional platform dependency";
-      }
-    }
-
-    if (!info) {
-      unresolved.push(key);
+    const resolved = resolveNpmLicenseEntry(lp, installedByKey, installedByName);
+    if (!resolved) {
+      unresolved.push(`${lp.name}@${lp.version}`);
       continue;
     }
-
-    const evalRes = evaluateSpdxExpression(info.license);
-    if (!evalRes.allowed) {
-      throw new Error(`Disallowed or unknown npm license for ${key}: "${info.license}"`);
-    }
-
-    entries.push({
-      name: lp.name,
-      version: lp.version,
-      license: info.license,
-      repository: info.repository,
-      note,
-    });
+    entries.push(resolved);
   }
 
   if (unresolved.length > 0) {
     throw new Error(`npm packages missing license metadata: ${unresolved.join(", ")}`);
   }
 
-  entries.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  entries.sort((a, b) => compareStrings(a.name, b.name) || compareStrings(a.version, b.version));
   return entries;
 }
 
@@ -463,7 +513,7 @@ function formatSummaryCounts(entries: LicenseEntry[]): Array<[string, number]> {
   for (const e of entries) {
     counts.set(e.license, (counts.get(e.license) ?? 0) + 1);
   }
-  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]));
 }
 
 function escapeCell(text: string): string {

@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/FrozenAil/OpenCharles/releases/latest">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#features">Features</a> ·
@@ -44,11 +45,21 @@ och run -- curl -i https://api.example.com/v1/health
 claude mcp add opencharles -- och mcp
 ```
 
-<sub>Build from source today (see <a href="#quick-start">Quick Start</a> below). Prebuilt GitHub Releases and Homebrew packaging are planned.</sub>
+<sub>Download macOS Apple Silicon builds from <a href="https://github.com/FrozenAil/OpenCharles/releases/latest">GitHub Releases</a> or build from source (see <a href="#quick-start">Quick Start</a>). Homebrew packaging is planned.</sub>
 
 ---
 
 ## Quick Start
+
+### Download (macOS Apple Silicon)
+
+Download the latest `OpenCharles-0.1.0-macos-arm64.dmg` (or `.zip`) from [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) and move `OpenCharles.app` into `/Applications`.
+
+Because the initial release is not yet Apple-notarized, remove the Gatekeeper quarantine attribute before first launch:
+
+```bash
+xattr -cr /Applications/OpenCharles.app
+```
 
 ### Build from Source
 

@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/FrozenAil/OpenCharles/releases/latest">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#基准测试">基准测试</a> ·
   <a href="#核心特性">核心特性</a> ·
@@ -44,11 +45,21 @@ och run -- curl -i https://api.example.com/v1/health
 claude mcp add opencharles -- och mcp
 ```
 
-<sub>当前请通过源码构建（见下方<a href="#快速开始">快速开始</a>）；预编译 GitHub Releases 与 Homebrew 安装方式将在后续提供。</sub>
+<sub>可从 <a href="https://github.com/FrozenAil/OpenCharles/releases/latest">GitHub Releases</a> 下载 macOS Apple Silicon 预编译包，或从源码构建（见下方<a href="#快速开始">快速开始</a>）。Homebrew 安装方式将在后续提供。</sub>
 
 ---
 
 ## 快速开始
+
+### 预编译下载（macOS Apple Silicon）
+
+从 [GitHub Releases](https://github.com/FrozenAil/OpenCharles/releases/latest) 下载最新的 `OpenCharles-0.1.0-macos-arm64.dmg`（或 `.zip`），将 `OpenCharles.app` 拖入 `/Applications`。
+
+因首版暂未做 Apple 公证（Notarization），首次启动前请先移除 Gatekeeper 隔离属性：
+
+```bash
+xattr -cr /Applications/OpenCharles.app
+```
 
 ### 从源码构建
 
